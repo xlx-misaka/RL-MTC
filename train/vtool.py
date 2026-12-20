@@ -234,7 +234,9 @@ def convert(folder, split, dest):
                 "record_id": r["id"],
             }
             print(json.dumps(ex, ensure_ascii=False), file=dst)
-    print(split, counts)
+    print(
+        f"[DATA ] {split} | rows={counts['rows']} | no_boxes={counts['no_boxes']} | max_prompt_chars={counts['max_prompt_chars']}"
+    )
 
 
 if __name__ == "__main__":

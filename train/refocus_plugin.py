@@ -7,13 +7,16 @@ import sys
 from pathlib import Path
 
 from PIL import Image
+from swift.callbacks import callbacks_map
 from swift.rewards import ORM, orms
 from swift.rollout import MultiTurnScheduler, multi_turns
 
 try:
+    from train.monitor import TrainingMonitor
     from train.vtool import ANSWER, apply_edit, parse, reward
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from monitor import TrainingMonitor
     from vtool import ANSWER, apply_edit, parse, reward
 
 
@@ -96,3 +99,4 @@ class ReFocusReward(ORM):
 
 multi_turns["refocus_one_edit"] = ReFocusTurn
 orms["refocus_match"] = ReFocusReward
+callbacks_map["rlmtc_monitor"] = TrainingMonitor

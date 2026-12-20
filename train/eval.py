@@ -59,9 +59,11 @@ def main():
     cli.add_argument("--limit", type=int, default=0)
     cli.add_argument("--direct", action="store_true")
     cli.add_argument(
+        "--image-tokens",
         "--image-max-tokens",
+        dest="image_tokens",
         type=int,
-        default=int(os.environ.get("IMAGE_MAX_TOKEN_NUM", "1152")),
+        default=os.getenv("IMAGE_MAX_TOKEN_NUM"),
     )
     cli.add_argument("--max-new-tokens", type=int, default=512)
     cli.add_argument("--batch-size", type=int, default=1)
@@ -71,8 +73,8 @@ def main():
 
     if a.batch_size < 1:
         raise ValueError("--batch-size must be >= 1")
-    if a.image_max_tokens < 1:
-        raise ValueError("--image-max-tokens must be >= 1")
+    if a.image_tokens is not None and a.image_tokens < 1:
+        raise ValueError("--image-tokens must be >= 1")
     if a.max_new_tokens < 1:
         raise ValueError("--max-new-tokens must be >= 1")
 
@@ -107,7 +109,11 @@ def main():
         model = PeftModel.from_pretrained(model, a.adapter)
     model.eval()
     processor = AutoProcessor.from_pretrained(a.model)
-    processor.image_processor.size["longest_edge"] = a.image_max_tokens * 32**2
+    profile = Path(a.adapter).parent / "profile.json" if a.adapter else None
+    tokens = a.image_tokens
+    if tokens is None and profile and profile.exists():
+        tokens = json.loads(profile.read_text()).get("image_tokens")
+    processor.image_processor.size["longest_edge"] = (tokens or 1152) * 32**2
     if a.batch_size > 1:
         processor.tokenizer.padding_side = "left"
         if processor.tokenizer.pad_token_id is None:

@@ -1,7 +1,7 @@
 [project]
 name = "rl-mtc"
 version = "0.1.0"
-description = "Qwen3-VL ReFocus visual tool GRPO on a single GPU"
+description = "Qwen3-VL ReFocus visual tool GRPO on one or more GPUs"
 requires-python = ">=3.11,<3.12"
 dependencies = ["pillow==13.0.0", "numpy==2.2.6", "pyarrow==26.0.1"]
 
@@ -9,7 +9,7 @@ dependencies = ["pillow==13.0.0", "numpy==2.2.6", "pyarrow==26.0.1"]
 common = [
   "ms-swift==4.6.2", "transformers==4.57.6", "trl==0.27.2",
   "peft==0.18.1", "qwen-vl-utils==0.0.14", "accelerate==1.16.0",
-  "datasets==4.8.4",
+  "datasets==4.8.4", "wandb==0.26.1",
 ]
 cpu = ["rl-mtc[common]", "torch==2.9.1+cpu", "torchvision==0.24.1+cpu"]
 gpu = ["rl-mtc[common]", "torch==2.9.1", "torchvision==0.24.1", "vllm==0.16.0"]

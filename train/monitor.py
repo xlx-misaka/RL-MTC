@@ -1,0 +1,160 @@
+"""Rank-zero GRPO reporting for the pinned ms-swift trainer."""
+
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+from swift.trainers.patcher import PrinterCallbackNew, add_train_message
+from swift.utils import append_to_jsonl
+from transformers import TrainerCallback
+
+
+def emit(stage, message):
+    print(f"[{stage:<5}] {message}", flush=True)
+
+
+def format_step(step, total, logs):
+    fields = [
+        ("reward", "reward", ".3f"),
+        ("tool_rate", "tools", ".1%"),
+        ("loss", "loss", ".4f"),
+        ("kl", "kl", ".4f"),
+        ("grad_norm", "grad", ".3f"),
+        ("learning_rate", "lr", ".2e"),
+        ("memory(GiB)", "GiB", ".1f"),
+        ("train_speed(s/it)", "s/it", ".1f"),
+        ("remaining_time", "ETA", ""),
+    ]
+    width = len(str(total))
+    parts = [f"{step:>{width}}/{total}  {step / total:>6.1%}"]
+    parts.extend(
+        f"{label}={logs[key]:{fmt}}"
+        for key, label, fmt in fields
+        if logs.get(key) is not None
+    )
+    return " | ".join(parts)
+
+
+class TrainingMonitor(TrainerCallback):
+    def __init__(self, args, trainer):
+        self.trainer = trainer
+
+    def on_init_end(self, args, state, control, **kwargs):
+        # Keep the default flow (including checkpoint scheduling), replace only printing.
+        self.trainer.remove_callback(PrinterCallbackNew)
+
+    def on_train_begin(self, args, state, control, **kwargs):
+        self.run = None
+        if not state.is_world_process_zero:
+            return
+        if not args.output_dir:
+            raise ValueError("Training requires an output directory")
+        self.output = Path(args.output_dir)
+        self.output.mkdir(parents=True, exist_ok=True)
+        profile = json.loads(os.getenv("RLMTC_PROFILE", "{}"))
+        (self.output / "profile.json").write_text(json.dumps(profile, indent=2) + "\n")
+        self.start_step = state.global_step
+        self.summary: dict[str, int | float | str] = {
+            "start_step": self.start_step,
+            "max_steps": state.max_steps,
+        }
+        mode = os.environ.get("WANDB_MODE", "disabled")
+        stage = os.environ.get("RLMTC_STAGE", "grpo")
+        model = kwargs["model"]
+        total = sum(p.numel() for p in model.parameters())
+        trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        emit("MODEL", f"trainable={trainable:,} / {total:,} ({trainable / total:.3%})")
+        if mode != "disabled":
+            import wandb
+
+            config = {
+                key: getattr(args, key, None)
+                for key in (
+                    "learning_rate",
+                    "gradient_accumulation_steps",
+                    "per_device_train_batch_size",
+                    "num_generations",
+                    "max_steps",
+                    "seed",
+                    "beta",
+                    "temperature",
+                    "max_completion_length",
+                    "save_steps",
+                    "generation_batch_size",
+                )
+            }
+            config.update(
+                stage=stage,
+                trainable_parameters=trainable,
+                total_parameters=total,
+                start_step=self.start_step,
+                model=os.getenv("RLMTC_MODEL"),
+                lora_rank=int(os.environ.get("RLMTC_RANK", "32")),
+                lora_alpha=int(os.environ.get("RLMTC_ALPHA", "64")),
+            )
+            config.update(profile)
+            self.run = wandb.init(
+                project=os.environ.get("WANDB_PROJECT", "RL-MTC"),
+                name=os.getenv("WANDB_NAME")
+                or f"{stage}-{profile.get('profile', 'grpo')}-{self.output.name}",
+                dir=str(self.output.resolve()),
+                config=config,
+                settings=wandb.Settings(
+                    console="off", disable_git=True, save_code=False
+                ),
+            )
+            self.run.define_metric("train/*", step_metric="global_step")
+            self.summary["run_id"] = self.run.id
+            if self.run.offline:
+                emit("W&B", f"offline | wandb sync {Path(self.run.dir).parent}")
+            else:
+                emit("W&B", self.run.url)
+        else:
+            emit("W&B", "disabled")
+        emit("READY", f"step {state.global_step}/{state.max_steps} | {self.output}")
+        self.start_time = time.time()
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if not state.is_world_process_zero or not logs:
+            return
+        row = dict(logs)
+        # Exactly one extra turn per successful edit in refocus_one_edit.
+        if row.get("num_turns") is not None:
+            row["tool_rate"] = row["num_turns"] - 1
+        add_train_message(row, state, self.start_time, self.start_step)
+        append_to_jsonl(str(self.output / "logging.jsonl"), row)
+        metrics = {k: v for k, v in row.items() if isinstance(v, (int, float))}
+        invalid = [k for k, v in metrics.items() if not math.isfinite(v)]
+        if invalid:
+            emit("WARN", "Non-finite metrics | " + ", ".join(invalid))
+        self.summary["global_step"] = state.global_step
+        self.summary.update({k: v for k, v in metrics.items() if k not in invalid})
+        if self.run is not None:
+            self.run.log(
+                {
+                    "global_step": state.global_step,
+                    **{f"train/{k}": v for k, v in metrics.items()},
+                }
+            )
+        if "train_runtime" not in row:
+            emit("TRAIN", format_step(state.global_step, state.max_steps, row))
+
+    def on_save(self, args, state, control, **kwargs):
+        if state.is_world_process_zero:
+            emit("SAVE", str(self.output / f"checkpoint-{state.global_step}"))
+
+    def on_train_end(self, args, state, control, **kwargs):
+        if not state.is_world_process_zero:
+            return
+        path = self.output / "summary.json"
+        self.summary["global_step"] = state.global_step
+        path.write_text(json.dumps(self.summary, indent=2) + "\n")
+        if self.run is not None:
+            self.run.summary.update(self.summary)
+            self.run.finish()
+        emit(
+            "DONE",
+            f"{state.global_step}/{state.max_steps} | {time.time() - self.start_time:.1f}s | {path}",
+        )
