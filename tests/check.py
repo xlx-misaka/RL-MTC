@@ -36,6 +36,7 @@ def check(data, swift):
         splits[split] = set()
         stats = Counter()
         for r in rows:
+            stats["table" if r["metadata"].get("type") == "table" else "chart"] += 1
             path = data / r["images"][0]
             boxes = regions(r)
             with Image.open(path) as im:
@@ -64,13 +65,10 @@ def check(data, swift):
         assert parse('{"tool":"keep","ids":[]}', boxes) is None
         assert parse('{"tool":"invalid","ids":["X1"]}', boxes) is None
         first_id = next(iter(boxes))
-        assert (
-            parse(
-                f'```json\n{{"tool":"box","ids":["{first_id}"]}}\n```',
-                boxes,
-            )
-            == {"tool": "box", "ids": [first_id]}
-        )
+        assert parse(
+            f'```json\n{{"tool":"box","ids":["{first_id}"]}}\n```',
+            boxes,
+        ) == {"tool": "box", "ids": [first_id]}
         for op in ("box", "highlight", "keep"):
             text = json.dumps({"tool": op, "ids": [next(iter(boxes))]})
             with Image.open(path) as im:

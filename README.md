@@ -1,16 +1,20 @@
-# RL-MTC · 仓配智核的视觉工具调用训练
+# RL-MTC · 仓配智核视觉工具训练与评测
 
-RL-MTC 研究一个具体问题：面对表格或图表，模型能否判断何时直接作答，何时先标出关键区域再读数？
-默认以 [Qwen3-VL-8B-Instruct][model] 为基座，使用 ms-swift、LoRA 和 GRPO
-训练模型自主选择视觉工具，产出可加载的 LoRA 适配器、训练记录和逐题评估结果。
+面对一张拥挤的表格，模型能否先找对行列，再读对数字？RL-MTC 用公开的 ReFocus 图表和表格问答
+训练 Qwen3-VL，比较直接读图、未经训练的工具选择和强化学习后的工具选择。
 
-**4B 规划 + 8B 读数**也可单独运行。用 `MODEL=models/Qwen3-VL-4B-Instruct`
-指定训练基座，通过 `train/eval_collab.py` 比较 8B 直答、4B 基座规划和 4B 训练后规划。
-见 [4B 下载、训练、三组评测与仓配盲审](docs/collaboration.md)。
+| 想验证的问题 | 训练对象 | 最终回答 | 入口 |
+| --- | --- | --- | --- |
+| 4B 能否帮 8B 找对证据 | 4B LoRA | 固定的 8B | [协同实验](#协同评测) |
+| 同一模型能否学会自己调用工具 | 8B LoRA | 8B 自答 | [单模型评测](#单模型评测) |
+| 如何复核两张仓单的数量差异 | 无需训练 | 规则比对 | [仓配示例](#仓配取证) |
 
-**当前范围**为仓配核单场景中的视觉读表与工具选择实验。训练数据来自公开的 VTool-R1 / ReFocus，
-依赖数据集提供的区域标注。真实仓单的区域定位、跨单据匹配、SKU 核验和异常拒答仍需单独实现与验证。
-目前完成了 CPU 功能检查、配置解析和 W&B 离线测试，尚无真实 GPU 训练成绩或仓配准确率。
+**第一次使用**建议先[预览命令](#快速开始)，准备数据和权重后跑 4 步 `smoke`。
+本文主线是 4B 规划和 8B 读数。已有 8B 的用户可以跳过 4B 下载，按单模型路线运行。
+未指定 `--model` 或 `MODEL` 时，训练入口仍默认使用 8B。
+
+**验证范围**包括本地数据、8B 权重结构、CPU 小模型更新、模拟双模型交互和 W&B 离线记录。
+尚无真实 GPU 训练和仓单准确率结果。ReFocus 使用标注好的区域，业务系统仍需提供单据定位与真实样本。
 
 [工作原理](#工作原理) · [快速开始](#快速开始) · [选卡与策略](#选卡与策略) ·
 [运行训练](#运行训练) · [监控与恢复](#监控与恢复) · [评估结果](#评估结果) ·
@@ -56,7 +60,8 @@ CPU 和 GPU 依赖组互斥，请按机器选择其一。
 
 ```bash
 uv run --no-project --python 3.11 bash train/run.sh smoke \
-  --gpus 0,1 --memory 40 --strategy economy --dry-run
+  --model models/Qwen3-VL-4B-Instruct --gpus 0,1 --memory 40 \
+  --strategy economy --dry-run
 ```
 
 ### 第一步：准备数据
@@ -85,17 +90,21 @@ uv run --locked python prep/build.py
 | 数据划分 | 题数 | 用途 |
 | --- | ---: | --- |
 | `smoke_32` | 32 | 训练池前 32 题，检查完整流程 |
-| `pilot_5000` | 5,000 | 4,650 道图表题和 350 道表格题，计时和正式训练共用 |
+| `pilot_5000` | 5,000 | 计时和正式训练共用，含采样重复项时按记录计数 |
 | `chart_val` | 813 | 验证、分析错例和选择检查点 |
 | `chart_test` | 826 | 报告图表成绩 |
 | `table_test` | 304 | 报告表格成绩 |
+
+当前 AutoDL 套件包含 4,650 条图表题和 350 条表格题。
+用当前源码默认参数 `--table-repeat 3` 在同一批原始数据上重建得到 3,950 条图表题和
+1,050 条表格记录，后者包含重复采样。不要混用两版结果。以 `tests.check` 打印的实际分布为准。
 
 训练池按图片文件哈希排除了与三份评估集重合的图片，未做视觉近重复检测。
 `full` 指跑完这 5,000 题的训练计划。完整上游划分与抽样方法见 [数据说明](docs/data.md)。
 
 ### 第二步：安装环境并校验模型
 
-在训练机运行以下命令。下载器按 [模型清单](train/model_manifest.json) 固定版本并校验文件。
+两条路线都需要 8B，协同路线的 8B 保持冻结。下载器按 [模型清单](train/model_manifest.json) 固定版本并校验文件。
 若已复制整个模型目录到 `models/Qwen3-VL-8B-Instruct/`，可将下载命令换成
 `uv run --locked --extra gpu python train/model.py --verify`。
 
@@ -107,6 +116,17 @@ uv run --locked --extra gpu python train/model.py --workers 8
 uv run --locked --extra gpu python -m tests.check_weights
 uv run --locked --extra gpu python -m tests.check --swift
 uv run --locked --extra gpu python -m tests.test_turn
+```
+
+协同路线还需准备 [Qwen3-VL-4B-Instruct][planner]。已下载可跳过第一条命令。
+结构检查支持单文件和分片权重。训练仅需 4B，8B 可在协同评测前准备。
+
+```bash
+uv run --locked --extra gpu hf download Qwen/Qwen3-VL-4B-Instruct \
+  --local-dir models/Qwen3-VL-4B-Instruct
+uv run --locked --extra gpu python -m tests.check_weights \
+  --model models/Qwen3-VL-4B-Instruct
+MODEL=models/Qwen3-VL-4B-Instruct uv run --locked --extra gpu python -m tests.test_turn
 ```
 
 ## 选卡与策略
@@ -137,14 +157,16 @@ Transformers 复用训练模型生成回答。大显存档也可加 `--engine tr
 
 ## 运行训练
 
-以下以两张 A100 40GB 为例。若使用单张 RTX PRO 6000 96GB，可将数组改为
-`opts=(--gpus 0 --strategy grpo)`。在同一 Bash 会话中依次执行，换终端后重新定义 `opts`。
+以下用两张 A100 40GB 训练 4B。训练 8B 时将 `model` 改为 `models/Qwen3-VL-8B-Instruct`。
+使用单张 RTX PRO 6000 96GB 时改用 `--gpus 0 --strategy grpo`。
+同一 Bash 会话中复用 `opts`。命令行 `--model` 优先于环境变量 `MODEL`。
 
 ```bash
 # 希望在线同步时先登录。密钥仅在提示中输入。
 uv run --locked --extra gpu wandb login
 
-opts=(--gpus 0,1 --strategy economy)
+model=models/Qwen3-VL-4B-Instruct
+opts=(--model "$model" --gpus 0,1 --strategy economy)
 uv run --locked --extra gpu bash train/run.sh smoke "${opts[@]}"
 ```
 
@@ -169,8 +191,8 @@ uv run --locked --extra gpu bash train/run.sh full "${opts[@]}"
 `[SAVE]` 显示检查点路径。默认保留最近 4 个检查点。双卡示例的目录结构如下。
 
 ```text
-outputs/full/economy-2x40-transformers/<运行目录>/
-├── profile.json       硬件、策略、批次和图像上限
+outputs/full/Qwen3-VL-4B-Instruct-economy-2x40-transformers/<运行目录>/
+├── profile.json       硬件、策略、批次、图像上限、数据与工具代码摘要
 ├── logging.jsonl      逐步训练指标
 ├── checkpoint-*/      LoRA 适配器和恢复训练所需状态
 └── summary.json       正常结束时各指标的最近有效值
@@ -184,7 +206,8 @@ outputs/full/economy-2x40-transformers/<运行目录>/
 - `tools` 是执行了合法编辑的比例。判断工具是否有帮助，需要对比准确率及耗时。
 - `frac_reward_zero_std` 长期偏高，表示很多题的多个回答得分相同，可抽查输出和评分规则。
 
-断点续训时保持原阶段、卡数、显存档和策略。将下方路径换成实际保存的检查点。
+新实验会记录输入 JSONL 和视觉工具源码的 SHA-256，续训发现不一致会停止。
+旧检查点缺少记录时会提示无法完整校验。断点续训时保持原模型、阶段、卡数、显存档和策略。将下方路径换成实际保存的检查点。
 
 ```bash
 RESUME=/实际路径/checkpoint-50 \
@@ -193,6 +216,36 @@ RESUME=/实际路径/checkpoint-50 \
 
 ## 评估结果
 
+### 协同评测
+
+将 `ADAPTER` 替换为 4B 训练保存的检查点。先在 64 条验证题上检查，再用完整验证集选点。
+省略 `--adapter` 可在训练前测两组基线。评测在单卡上依次加载模型。
+
+```bash
+ADAPTER=/实际路径/4B实验/checkpoint-625
+uv run --locked --extra gpu python train/eval_collab.py \
+  --split chart_val --limit 64 --adapter "$ADAPTER" --out outputs/collab/val64
+```
+
+| 结果文件 | 如何阅读 |
+| --- | --- |
+| `direct.jsonl` | 8B 只看原图 |
+| `base.jsonl` | 4B 基座决定是否编辑，再由 8B 回答 |
+| `rl.jsonl` | 4B 加载 LoRA 后决定是否编辑，再由 8B 回答 |
+| `summary.json` | 各组指标和配对差值，优先看 `base_to_rl` |
+
+8B 只看问题、原图和可选的聚焦证据，不接收 4B 的答案。
+未选合法工具时复用 8B 直答。详细协议见 [协同实验](docs/collaboration.md)。
+
+**中断后继续**可在原评测命令末尾加 `--resume`。协同评测逐题缓存规划和读数，
+按缺失部分续跑。两种评测都会检查配置、数据清单和已完成题号。
+换模型、改样本数或旧输出缺少配置时，请使用新输出路径。
+
+### 单模型评测
+
+以下示例单独使用 8B 及其适配器。若使用 4B，请给三条 `eval.py` 命令都加上
+`--model models/Qwen3-VL-4B-Instruct`，同时使用 4B 的检查点。
+
 先用相同的 64 道验证题跑三组对照。以下示例沿用 40 GB 档的 768 个图像 token。
 换档时按 `profile.json` 调整整个对照实验的图像上限。评估只需要一张卡。
 `eval.py` 支持 `--batch-size`、`--resume` 断点续评、`--max-new-tokens`（默认 512）
@@ -200,7 +253,7 @@ RESUME=/实际路径/checkpoint-50 \
 未使用 `--resume` 时每个输出文件只能新建一次，重复实验请换目录。
 
 ```bash
-ADAPTER=/实际路径/checkpoint-625
+ADAPTER=/实际路径/8B实验/checkpoint-625
 export IMAGE_MAX_TOKEN_NUM=768
 out=outputs/val64
 uv run --locked --extra gpu python train/eval.py --split chart_val \
@@ -219,6 +272,13 @@ unset IMAGE_MAX_TOKEN_NUM
 若区间跨过 0，结果仍有不确定性。选定检查点后分别报告图表和表格的准确率、调用率及耗时。
 完整命令见 [测试集评估](docs/training.md#d-评估与交付)。
 
+## 仓配取证
+
+仓配原型按 SKU 与规格逐行汇总。发现异常时可按外部给出的可信坐标裁出两侧商品行、数量格或调拨单号，
+把原图和证据图交给独立会话复核。程序核对 4B 和 8B 的读数、逐行合计和状态，缺值或冲突时转人工。
+[双单核验示例](docs/collaboration.md#仓配双单核验) 说明了输入格式和手动复核条件。
+这些函数尚未连接仓库系统，公开图表上的工具收益不能直接推算业务准确率。
+
 ## 项目结构
 
 | 路径 | 职责 |
@@ -229,6 +289,8 @@ unset IMAGE_MAX_TOKEN_NUM
 | `train/vtool.py`、`train/refocus_plugin.py` | 构造提示、执行工具、调度第二轮和评分 |
 | `train/monitor.py` | 终端输出、本地日志和 W&B |
 | `train/eval.py`、`train/compare.py` | 贪心解码评估和配对比较 |
+| `train/eval_collab.py`、`train/eval_state.py` | 双模型对照、配置检查与断点续评 |
+| `train/warehouse.py`、`train/warehouse_prompts.json` | 双单裁剪、盲审提示和规则仲裁 |
 | `tests/` | 权重、数据、工具、梯度、日志和配置检查 |
 | `docs/` | 训练和数据说明，原项目 PPT 不随 AutoDL 套件分发 |
 | `data/raw/`、`data/vtool/` | 原始文件和统一格式的数据集 |
@@ -245,7 +307,8 @@ Windows 本地请使用 WSL2/Linux，或直接运行 `python -m tests.test_vtool
 ```bash
 uv sync --locked --extra cpu
 uv run --locked --extra cpu python -m tests.test_vtool
-uv run --locked --extra cpu python -m unittest tests.test_profiles tests.test_collab
+uv run --locked --extra cpu python -m unittest \
+  tests.test_profiles tests.test_collab tests.test_resume
 uv run --locked --extra cpu python -m tests.test_monitor
 uv run --locked --extra cpu python -m tests.check_weights
 uv run --locked --extra cpu python -m tests.check --swift
@@ -274,6 +337,7 @@ uv run --no-project --python 3.11 python prep/kit.py
 本项目使用受限 JSON 工具、抽样训练池和规则评分。与上游论文比较时需说明这些差异，
 并遵守各模型及数据集的许可和引用要求。
 
+[planner]: https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct
 [model]: https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct
 [vtool]: https://github.com/VTool-R1/VTool-R1
 [training]: https://github.com/VTool-R1/training-v2

@@ -9,7 +9,8 @@
 ### 准备与训练
 
 先按 [README](../README.md) 准备数据、GPU 环境和 8B 权重。
-`train/model.py` 及 `tests.check_weights` 当前针对 8B。另用项目环境里的 Hugging Face CLI
+`train/model.py` 只下载 8B，`tests.check_weights --model` 可检查两个尺寸。
+另用项目环境里的 Hugging Face CLI
 获取 4B，并记录下载使用的 revision，复现实验时通过 `--revision` 固定。
 
 ```bash
@@ -35,7 +36,7 @@ MODEL="$planner" uv run --locked --extra gpu bash train/run.sh full "${opts[@]}"
 ### 三组配对评测
 
 在单卡上依次加载 4B 基座、4B 加载适配器后的版本和同一个 8B 读数器。
-省略 `--adapter` 可在训练前只跑前两组。每次指定一个尚不存在的输出目录。
+省略 `--adapter` 可在训练前只跑前两组。首次指定新输出目录。
 
 ```bash
 ADAPTER=/实际路径/4B实验/checkpoint-625
@@ -67,6 +68,17 @@ for split in chart_test table_test; do
 done
 ```
 
+### 续评与结果
+
+`base.plans.jsonl` 和 `rl.plans.jsonl` 分别保存两个规划阶段的逐题输出。
+给原命令添加 `--resume`，已完成的阶段无需重新加载模型。全部完成后可用同一命令重新汇总。
+`summary.json` 中的 `change_pp` 和 `ci95_pp` 单位为百分点，正值表示后组更高。
+
+续评要求输出配置、题号顺序、输入 JSONL 摘要、工具脚本摘要和模型文件元数据匹配。
+模型检查使用路径、文件大小及修改时间，不逐字节校验权重或原图。
+单模型结果旁保存 `*.jsonl.config.json`，协同结果目录中保存 `config.json`。
+缺配置或中断产生不完整行时请保留原始记录，检查最后一行或改用新目录。
+
 ### 可选的冷启动提示词
 
 若持续全直答，可以离线让 8B 生成候选动作，经原工具执行后再读图验证。
@@ -93,9 +105,9 @@ Question: {question}
    数量缺失、有疑点或无效时该组合计为空。缺 SKU 需人工复核。
    业务端需另行比对两侧单号、缺行、多行和数量。
 3. **4B 取证**。用 `plan` 提供异常类型、目标和候选区域。
-   业务端负责检查区域归属并执行 `crop_sku_rows`、`zoom_qty_cell`、
+   将可信标注和动作传给 `crop_evidence`，支持 `crop_sku_rows`、`zoom_qty_cell`、
    `collect_multi_rows` 或 `crop_order_no`，使用 `review` 读回两侧证据。
-   这四项是仓配接口约定，当前 ReFocus 工具执行器仅支持 box、highlight、keep。
+   四个仓配工具独立于 ReFocus，后者仅支持 box、highlight、keep。
 4. **8B 盲审**。用 `blind_prompt(target, anomaly, tool)` 建立独立请求，
    只发送两份原图和对应证据图。目标只传 SKU 与规格或字段名，不能拼入预测值。
    异常类型取单号冲突、数量差异、同 SKU 分行或缺值遮挡。
@@ -104,4 +116,35 @@ Question: {question}
 
 若没有可信区域或双侧证据、读取失败、读数冲突、任一方要求人工审核，业务端应保留原图和证据并转人工。
 规则函数只核对传入数据的一致性，无法发现两次相同的误读或漏行。
-目前没有接入真实仓单定位、自动裁剪、工单流转和业务准确率评测。
+目前未接入真实仓单定位、工单流转和业务准确率评测。
+
+### 从标注裁剪成对证据
+
+下面用两张示例底图演示坐标格式。真实调用时请换成单据原图和对应的可信标注。
+坐标按像素给出左、上、右、下，右边界和下边界不包含在内。
+模型只提供工具名和 ID。候选表由业务端维护，不能让模型自行指定像素位置。
+
+```python
+from PIL import Image
+from train.warehouse import crop_evidence
+
+outbound = Image.new("RGB", (640, 480), "white")
+received = Image.new("RGB", (640, 480), "white")
+regions = {
+    "P1": {
+        "target": "SKU-42/M",
+        "tool": "zoom_qty_cell",
+        "outbound": [[400, 40, 490, 70], [400, 200, 490, 232]],
+        "received": [[380, 60, 470, 90], [380, 160, 470, 196]],
+    }
+}
+action = {"tool": "zoom_qty_cell", "ids": ["P1"]}
+pair = crop_evidence(outbound, received, "SKU-42/M", action, regions)
+assert pair["outbound"].size == (180, 124)
+```
+
+数量格先给表头再给数值框，裁后放大两倍。商品行和单号使用原始像素。
+多行收集需选中候选表中同目标、同工具的全部 ID，每侧按顺序纵向拼接。
+每个 ID 可包含多行框。请让两侧分别覆盖完整记录，不要为缺失行虚构配对。
+单侧输出上限为 3,200 万像素。
+坐标越界、目标错配或缺少一侧时会抛出 `ValueError`，调用方应转人工。

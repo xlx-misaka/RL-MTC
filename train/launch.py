@@ -1,6 +1,7 @@
 """Resolve one single-node Swift job before starting any workers."""
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -140,6 +141,11 @@ def main():
         choices=["auto", *CONFIG["hardware"]],
         help="per GPU, GB",
     )
+    parser.add_argument(
+        "--model",
+        default=os.environ.get("MODEL", "models/Qwen3-VL-8B-Instruct"),
+        help="Local Qwen3-VL base directory (overrides MODEL)",
+    )
     parser.add_argument("--strategy", default="grpo", choices=CONFIG["strategies"])
     parser.add_argument(
         "--engine", default="auto", choices=["auto", "vllm", "transformers"]
@@ -162,10 +168,27 @@ def main():
             elif int(tier) > int(available):
                 parser.error(f"Smallest GPU only supports the {available} GB profile")
         args, meta = plan(
-            cli.stage, cli.strategy, tier, len(ids), cli.engine, os.environ
+            cli.stage,
+            cli.strategy,
+            tier,
+            len(ids),
+            cli.engine,
+            {**os.environ, "MODEL": cli.model},
         )
     except ValueError as exc:
         parser.error(str(exc))
+    data = Path(os.getenv("DATA", "data/vtool")).resolve()
+    source = data / (meta["split"] + ".jsonl")
+    if not source.is_file() and not cli.dry_run:
+        parser.error(f"Missing training data: {source}")
+    if source.is_file():
+        meta["data_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+        meta["tools_sha256"] = hashlib.sha256(
+            (ROOT / "train/vtool.py").read_bytes()
+        ).hexdigest()
+        identity = meta["data_sha256"] + meta["tools_sha256"] + str(data)
+        suffix = hashlib.sha256(identity.encode()).hexdigest()[:16]
+        args["dataset"] = args["dataset"].with_stem(f"{meta['split']}-{suffix}")
     os.environ.update(
         NPROC_PER_NODE=str(len(ids)),
         IMAGE_MAX_TOKEN_NUM=str(meta["image_tokens"]),
@@ -207,9 +230,14 @@ def main():
         return
     model = args["model"]
     index = model / "model.safetensors.index.json"
-    if not index.is_file() or any(
-        not (model / s).is_file()
-        for s in set(json.loads(index.read_bytes())["weight_map"].values())
+    if not (model / "config.json").is_file():
+        parser.error(f"Missing model config in {model}")
+    if not (model / "model.safetensors").is_file() and (
+        not index.is_file()
+        or any(
+            not (model / s).is_file()
+            for s in set(json.loads(index.read_bytes())["weight_map"].values())
+        )
     ):
         parser.error(
             f"Missing model index or shards in {model}. See README for model setup."
@@ -219,13 +247,17 @@ def main():
         if not (checkpoint / "trainer_state.json").is_file():
             parser.error("RESUME must point to a Swift training checkpoint")
         old = checkpoint.parent / "profile.json"
-        if old.exists() and json.loads(old.read_text()) != meta:
-            parser.error(
-                "Use the same hardware, stage and strategy as the saved checkpoint"
-            )
+        if old.exists():
+            saved = json.loads(old.read_text())
+            changed = [key for key in meta if key in saved and saved[key] != meta[key]]
+            if changed:
+                parser.error(f"Resume mismatch: {', '.join(changed)}")
+            if "data_sha256" not in saved:
+                print("[WARN ] Legacy checkpoint without data fingerprint")
+        else:
+            print("[WARN ] Missing profile.json, cannot verify resume settings")
     from train.vtool import convert
 
-    data = Path(os.getenv("DATA", "data/vtool"))
     dest = args["dataset"]
     temporary = dest.with_suffix(f".{os.getpid()}.tmp")
     try:

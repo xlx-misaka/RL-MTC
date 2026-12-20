@@ -9,7 +9,7 @@ from unittest import TestCase
 from PIL import Image
 
 from train.eval_collab import evaluate
-from train.warehouse import blind_prompt, reconcile, totals
+from train.warehouse import blind_prompt, crop_evidence, reconcile, totals
 
 
 class Collaboration(TestCase):
@@ -59,20 +59,18 @@ class Collaboration(TestCase):
             }
             (data / "chart_val.jsonl").write_text(json.dumps(row) + "\n")
             out = data / "results"
-            evaluate(
-                Namespace(
-                    data=data,
-                    split="chart_val",
-                    limit=0,
-                    out=out,
-                    planner="4B",
-                    reader="8B",
-                    adapter="rl",
-                    image_tokens=768,
-                    max_new_tokens=512,
-                ),
-                loader,
+            args = Namespace(
+                data=data,
+                split="chart_val",
+                limit=0,
+                out=out,
+                planner="4B",
+                reader="8B",
+                adapter="rl",
+                image_tokens=768,
+                max_new_tokens=512,
             )
+            evaluate(args, loader)
             self.assertEqual(calls, [("4B", None), ("4B", "rl"), ("8B", None)])
             direct, base, rl = [
                 json.loads((out / f"{key}.jsonl").read_text())
@@ -81,6 +79,65 @@ class Collaboration(TestCase):
             self.assertEqual(direct["final"], base["final"])
             self.assertEqual(rl["correct"], 1)
             self.assertEqual(rl["tool"]["ids"], ["R1"])
+
+            args.resume = True
+            calls.clear()
+            (out / "rl.jsonl").write_text("")
+            evaluate(args, loader)
+            self.assertEqual(calls, [("8B", None)])
+            self.assertEqual(
+                json.loads((out / "summary.json").read_text())["rl"]["n"], 1
+            )
+            calls.clear()
+            evaluate(args, loader)
+            self.assertFalse(calls)
+            args.reader = "different"
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                evaluate(args, loader)
+
+    def test_crops(self):
+        with (
+            Image.new("RGB", (12, 12), "red") as left,
+            Image.new("RGB", (12, 12), "blue") as right,
+        ):
+            for tool in (
+                "crop_sku_rows",
+                "collect_multi_rows",
+                "zoom_qty_cell",
+                "crop_order_no",
+            ):
+                boxes = [[0, 0, 4, 2]]
+                if tool == "zoom_qty_cell":
+                    boxes.append([0, 4, 4, 6])
+                region = {
+                    "target": "A",
+                    "tool": tool,
+                    "outbound": boxes,
+                    "received": boxes,
+                }
+                candidates = {"r": region}
+                call = {"tool": tool, "ids": ["r"]}
+                pair = crop_evidence(left, right, "A", call, candidates)
+                self.assertEqual(pair["outbound"].getpixel((0, 0)), (255, 0, 0))
+                self.assertEqual(pair["received"].getpixel((0, 0)), (0, 0, 255))
+                self.assertEqual(
+                    pair["received"].size, (8, 8) if tool == "zoom_qty_cell" else (4, 2)
+                )
+                self.assertRaises(
+                    ValueError, crop_evidence, left, right, "B", call, candidates
+                )
+                if tool == "collect_multi_rows":
+                    candidates["s"] = region
+                    self.assertRaises(
+                        ValueError, crop_evidence, left, right, "A", call, candidates
+                    )
+                    call["ids"].append("s")
+                    pair = crop_evidence(left, right, "A", call, candidates)
+                    self.assertEqual(pair["outbound"].height, 4)
+                region["received"] = [[-1, 0, 12, 12]]
+                self.assertRaises(
+                    ValueError, crop_evidence, left, right, "A", call, candidates
+                )
 
     def test_blind(self):
         first = {

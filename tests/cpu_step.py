@@ -3,6 +3,7 @@ Not a benchmark or substitute for ms-swift GRPO/vLLM on the actual checkpoint.
 """
 
 import json
+import os
 from pathlib import Path
 
 import torch
@@ -12,7 +13,7 @@ from transformers import AutoConfig, AutoProcessor, Qwen3VLForConditionalGenerat
 
 from train.vtool import apply_edit, edited_prompt, prompt, regions, reward
 
-base = "models/Qwen3-VL-8B-Instruct"
+base = os.getenv("MODEL", "models/Qwen3-VL-8B-Instruct")
 
 
 def main():

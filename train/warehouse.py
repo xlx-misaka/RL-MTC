@@ -5,6 +5,8 @@ from collections import defaultdict
 from decimal import Decimal
 from pathlib import Path
 
+from PIL import Image
+
 PROMPTS = json.loads(Path(__file__).with_name("warehouse_prompts.json").read_text())
 TOOLS = {"crop_sku_rows", "zoom_qty_cell", "collect_multi_rows", "crop_order_no"}
 ANOMALIES = {"单号冲突", "数量差异", "同 SKU 分行", "缺值遮挡"}
@@ -82,3 +84,81 @@ def reconcile(target, preliminary, audit, *, order_number=False):
         "verdict": status,
         "difference": None if order_number else str(values[1] - values[0]),
     }
+
+
+def crop_evidence(outbound, received, target, call, candidates):
+    """Crop trusted paired annotations, never model-provided coordinates.
+
+    Each ID binds a tool and target to two ordered lists of [left,top,right,bottom]
+    pixel boxes. For zoom_qty_cell the first box is the matching column header.
+    """
+    if not isinstance(call, dict) or set(call) != {"tool", "ids"}:
+        raise ValueError("Expected one tool and IDs")
+    tool, ids = call["tool"], call["ids"]
+    if not isinstance(tool, str) or tool not in TOOLS or not target:
+        raise ValueError("Unknown tool or target")
+    if (
+        not isinstance(ids, list)
+        or not 1 <= len(ids) <= 8
+        or not all(isinstance(i, str) and i for i in ids)
+        or len(set(ids)) != len(ids)
+    ):
+        raise ValueError("Expected 1-8 distinct region IDs")
+    allowed = {
+        key
+        for key, region in candidates.items()
+        if region.get("target") == target and region.get("tool") == tool
+    }
+    if not set(ids) <= allowed or (
+        tool == "collect_multi_rows" and set(ids) != allowed
+    ):
+        raise ValueError("Invalid or incomplete target selection")
+    if tool != "collect_multi_rows" and len(ids) != 1:
+        raise ValueError("Only multi-row collection takes multiple pairs")
+    crops = {}
+    for side, image in (("outbound", outbound), ("received", received)):
+        boxes = []
+        for key in ids:
+            region = candidates[key].get(side)
+            if (
+                not isinstance(region, list)
+                or not region
+                or (tool == "zoom_qty_cell" and len(region) != 2)
+            ):
+                raise ValueError("Missing evidence or quantity header")
+            boxes.extend(region)
+        for box in boxes:
+            if (
+                not isinstance(box, list)
+                or len(box) != 4
+                or not all(type(x) is int for x in box)
+            ):
+                raise ValueError("Expected integer pixel coordinates")
+            left, top, right, bottom = box
+            if not (
+                0 <= left < right <= image.width and 0 <= top < bottom <= image.height
+            ):
+                raise ValueError("Invalid evidence bounds")
+        crops[side] = boxes
+    result = {}
+    for side, image in (("outbound", outbound), ("received", received)):
+        boxes = crops[side]
+        width = max(r - l for l, _, r, _ in boxes)
+        height = sum(b - t for _, t, _, b in boxes)
+        scale = 2 if tool == "zoom_qty_cell" else 1
+        if width * height * scale**2 > 32_000_000:
+            raise ValueError("Evidence image too large")
+        canvas = Image.new("RGB", (width, height), "white")
+        y = 0
+        for box in boxes:
+            with image.crop(tuple(box)) as part:
+                canvas.paste(part, (0, y))
+                y += part.height
+        result[side] = (
+            canvas
+            if scale == 1
+            else canvas.resize(
+                (width * scale, height * scale), Image.Resampling.LANCZOS
+            )
+        )
+    return result

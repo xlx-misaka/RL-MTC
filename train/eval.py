@@ -4,30 +4,18 @@ import argparse
 import json
 import os
 import statistics
+import sys
 import time
 from collections import defaultdict
 from pathlib import Path
 
 from PIL import Image
 
-try:
-    from train.vtool import apply_edit, edited_prompt, parse, prompt, regions, reward
-except ImportError:
-    from vtool import apply_edit, edited_prompt, parse, prompt, regions, reward
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-
-def _load_completed(path):
-    rows = []
-    done_ids = set()
-    for line in path.read_text().splitlines():
-        if not line.strip():
-            continue
-        row = json.loads(line)
-        if row["id"] in done_ids:
-            raise ValueError(f"duplicate id in existing output: {row['id']}")
-        done_ids.add(row["id"])
-        rows.append(row)
-    return rows, done_ids
+from train.eval_state import completed, prepare
+from train.vtool import apply_edit, edited_prompt, parse, prompt, regions, reward
 
 
 def _print_summary(results):
@@ -48,6 +36,7 @@ def _print_summary(results):
             src: statistics.mean(vals) for src, vals in sorted(by_source.items())
         }
     print(summary)
+    return summary
 
 
 def load_generator(model_path, adapter, image_tokens, max_new_tokens, batch_size=1):
@@ -62,11 +51,7 @@ def load_generator(model_path, adapter, image_tokens, max_new_tokens, batch_size
         model = PeftModel.from_pretrained(model, adapter)
     model.eval()
     processor = AutoProcessor.from_pretrained(model_path)
-    profile = Path(adapter).parent / "profile.json" if adapter else None
-    tokens = image_tokens
-    if tokens is None and profile and profile.exists():
-        tokens = json.loads(profile.read_text()).get("image_tokens")
-    processor.image_processor.size["longest_edge"] = (tokens or 1152) * 32**2
+    processor.image_processor.size["longest_edge"] = image_tokens * 32**2
     if batch_size > 1:
         processor.tokenizer.padding_side = "left"
         if processor.tokenizer.pad_token_id is None:
@@ -129,27 +114,9 @@ def main():
 
     if a.batch_size < 1:
         raise ValueError("--batch-size must be >= 1")
-    if a.image_tokens is not None and a.image_tokens < 1:
-        raise ValueError("--image-tokens must be >= 1")
-    if a.max_new_tokens < 1:
-        raise ValueError("--max-new-tokens must be >= 1")
-
-    a.out.parent.mkdir(parents=True, exist_ok=True)
-    resuming = a.resume and a.out.exists()
-    if resuming:
-        results, done_ids = _load_completed(a.out)
-    else:
-        results, done_ids = [], set()
-
-    pending = []
-    with (a.data / (a.split + ".jsonl")).open() as src:
-        for i, line in enumerate(src):
-            if a.limit and i >= a.limit:
-                break
-            r = json.loads(line)
-            if r["id"] not in done_ids:
-                pending.append(r)
-
+    rows = prepare(a, a.out.with_suffix(a.out.suffix + ".config.json"))
+    results = completed(a.out, rows)
+    pending = rows[len(results) :]
     if not pending:
         _print_summary(results)
         return
@@ -157,7 +124,7 @@ def main():
     generate_batch = load_generator(
         a.model, a.adapter, a.image_tokens, a.max_new_tokens, a.batch_size
     )
-    mode = "a" if resuming else "x"
+    mode = "a" if a.resume else "x"
     with a.out.open(mode) as dest:
         for start_idx in range(0, len(pending), a.batch_size):
             batch = pending[start_idx : start_idx + a.batch_size]
@@ -222,6 +189,7 @@ def main():
                     }
                     results.append(row)
                     print(json.dumps(row, ensure_ascii=False), file=dest, flush=True)
+                print(f"[EVAL ] {len(results)}/{len(rows)}", flush=True)
             finally:
                 for im in images:
                     im.close()

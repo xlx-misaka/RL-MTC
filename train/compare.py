@@ -45,6 +45,12 @@ def compare(before, after):
     print(
         f"change {100 * sum(x[0] for x in items) / len(a):.2f} pp, paired bootstrap 95% CI [{vals[49]:.2f}, {vals[1949]:.2f}]"
     )
+    return {
+        "n": len(a),
+        "images": len(groups),
+        "change_pp": 100 * sum(x[0] for x in items) / len(a),
+        "ci95_pp": [vals[49], vals[1949]],
+    }
 
 
 if __name__ == "__main__":

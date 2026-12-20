@@ -164,9 +164,27 @@ def test_compare_bootstrap():
         before = tmp_path / "before.jsonl"
         after = tmp_path / "after.jsonl"
         rows_b = [
-            {"id": "1", "image": "a.png", "solution": "1", "correct": 0.0, "tool": None},
-            {"id": "2", "image": "a.png", "solution": "2", "correct": 1.0, "tool": None},
-            {"id": "3", "image": "b.png", "solution": "3", "correct": 0.0, "tool": None},
+            {
+                "id": "1",
+                "image": "a.png",
+                "solution": "1",
+                "correct": 0.0,
+                "tool": None,
+            },
+            {
+                "id": "2",
+                "image": "a.png",
+                "solution": "2",
+                "correct": 1.0,
+                "tool": None,
+            },
+            {
+                "id": "3",
+                "image": "b.png",
+                "solution": "3",
+                "correct": 0.0,
+                "tool": None,
+            },
         ]
         rows_a = [
             {
@@ -176,7 +194,13 @@ def test_compare_bootstrap():
                 "correct": 1.0,
                 "tool": {"tool": "box", "ids": ["X1"]},
             },
-            {"id": "2", "image": "a.png", "solution": "2", "correct": 1.0, "tool": None},
+            {
+                "id": "2",
+                "image": "a.png",
+                "solution": "2",
+                "correct": 1.0,
+                "tool": None,
+            },
             {
                 "id": "3",
                 "image": "b.png",

@@ -1,6 +1,7 @@
 """Offline smoke test using scripted replies and real ms-swift rollout classes."""
 
 import json
+import os
 from pathlib import Path
 
 from swift.infer_engine.protocol import (
@@ -22,7 +23,7 @@ from train.vtool import prompt, regions
 def main():
     data = Path("data/vtool")
     processor = AutoProcessor.from_pretrained(
-        "models/Qwen3-VL-8B-Instruct", local_files_only=True
+        os.getenv("MODEL", "models/Qwen3-VL-8B-Instruct"), local_files_only=True
     )
     tok = processor.tokenizer
     scheduler = ReFocusTurn(max_turns=2, tokenizer=tok)

@@ -1,18 +1,36 @@
 """Compare safetensors metadata with the instantiated architecture, no GPU needed."""
 
+import argparse
 import json
+import os
 from pathlib import Path
 
 from accelerate import init_empty_weights
 from safetensors import safe_open
 from transformers import AutoConfig, Qwen3VLForConditionalGeneration
 
-p = Path("models/Qwen3-VL-8B-Instruct")
+cli = argparse.ArgumentParser(description=__doc__)
+cli.add_argument(
+    "--model", type=Path, default=os.getenv("MODEL", "models/Qwen3-VL-8B-Instruct")
+)
+p = cli.parse_args().model
 cfg = AutoConfig.from_pretrained(p, local_files_only=True)
 with init_empty_weights():
     model = Qwen3VLForConditionalGeneration(cfg)
+model.tie_weights()
 expected = {k: list(v.shape) for k, v in model.state_dict().items()}
-index = json.loads((p / "model.safetensors.index.json").read_bytes())["weight_map"]
+index_path = p / "model.safetensors.index.json"
+if index_path.exists():
+    index = json.loads(index_path.read_bytes())["weight_map"]
+else:
+    with safe_open(p / "model.safetensors", framework="pt", device="cpu") as weights:
+        index = dict.fromkeys(weights.keys(), "model.safetensors")
+# Safetensors can omit a shared output projection when it aliases the input.
+if (
+    "lm_head.weight" not in index
+    and model.lm_head.weight is model.get_input_embeddings().weight
+):
+    expected.pop("lm_head.weight")
 if set(index) != set(expected):
     raise RuntimeError("different keys: " + str(sorted(set(index) ^ set(expected))[:8]))
 print(
