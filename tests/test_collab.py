@@ -168,3 +168,83 @@ class Collaboration(TestCase):
         self.assertRaises(ValueError, blind_prompt, "A", "数量差异 12", "crop_sku_rows")
         items = [{"sku_code": "A", "spec": "M", "qty": n} for n in (2, None)]
         self.assertIsNone(totals({"items": items})[("A", "M")])
+
+    def test_batched_collab_and_resume(self):
+        calls = []
+
+        def loader(model, adapter, tokens, length, batch_size):
+            self.assertEqual(batch_size, 2)
+            calls.append((model, adapter, batch_size))
+
+            def generate(messages_list, images_list):
+                self.assertEqual(len(messages_list), len(images_list))
+                outputs = []
+                for msgs, imgs in zip(messages_list, images_list):
+                    text = msgs[0]["content"][-1]["text"]
+                    if model == "4B":
+                        if adapter and ("q0" in text or "q2" in text):
+                            outputs.append('{"tool":"box","ids":["R1"]}')
+                        else:
+                            outputs.append("<answer>skip</answer>")
+                    else:
+                        if len(imgs) == 2:
+                            outputs.append("<answer>hit</answer>")
+                        else:
+                            outputs.append("<answer>miss</answer>")
+                return outputs
+
+            return generate
+
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            Image.new("RGB", (16, 16), "white").save(data / "img.png")
+            rows = [
+                {
+                    "id": f"q{i}",
+                    "images": ["img.png"],
+                    "source": "test",
+                    "solution": "hit",
+                    "messages": [{"content": f"<image>Ask q{i}?"}],
+                    "metadata": {
+                        "type": "table",
+                        "columns_bbox": {},
+                        "row_starters": [["Row", {"x1": 1, "y1": 1, "x2": 10, "y2": 10}]],
+                    },
+                }
+                for i in range(3)
+            ]
+            (data / "chart_val.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+            )
+            out = data / "results"
+            args = Namespace(
+                data=data,
+                split="chart_val",
+                limit=0,
+                out=out,
+                planner="4B",
+                reader="8B",
+                adapter="rl",
+                image_tokens=768,
+                max_new_tokens=512,
+                batch_size=2,
+            )
+            evaluate(args, loader)
+            self.assertEqual(calls, [("4B", None, 2), ("4B", "rl", 2), ("8B", None, 2)])
+            summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["direct"]["accuracy"], 0.0)
+            self.assertEqual(summary["base"]["accuracy"], 0.0)
+            self.assertAlmostEqual(summary["rl"]["accuracy"], 2 / 3)
+            self.assertAlmostEqual(summary["rl"]["tool_rate"], 2 / 3)
+
+            rl_lines = (out / "rl.jsonl").read_text(encoding="utf-8").splitlines()
+            (out / "rl.jsonl").write_text(rl_lines[0] + "\n", encoding="utf-8")
+            calls.clear()
+            args.resume = True
+            evaluate(args, loader)
+            self.assertEqual(calls, [("8B", None, 2)])
+            resumed = [
+                json.loads(line)["id"]
+                for line in (out / "rl.jsonl").read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(resumed, ["q0", "q1", "q2"])

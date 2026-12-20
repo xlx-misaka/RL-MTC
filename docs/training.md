@@ -101,14 +101,16 @@ uv pip freeze > outputs/versions.txt
 | 96GB | vLLM colocate | 1152 | grpo |
 
 按最小卡的总显存选择档位，允许标称值有 6% 偏差。未扣除其他进程占用。
-可用 `--memory 40` 手动选较低档位。40/48GB 档复用训练模型生成，避免常驻额外推理模型，
-速度需要实测。80/96GB 档可加 `--engine transformers` 降低占用。
+可用 `--memory 40` 手动选较低档位。40/48GB 档默认复用训练模型生成，避免 8B 常驻额外推理模型；
+训练 4B 时（如 A6000 48GB）可显式传 `--engine vllm`（48GB 预设 `memory=0.4, sequences=4`，40GB 预设 `memory=0.35, sequences=2`）启用 vLLM colocate 加速。
+80/96GB 档可加 `--engine transformers` 降低占用。
 所有档位都是预设，未经 GPU 实测。先在目标卡跑 smoke，再用 pilot 估算费用。
 图表小字可能受降分辨率影响，记录并统一对照组的图像上限。
 
 | --strategy | 每题采样 | LoRA rank / alpha | 每次更新轨迹 | 目的 |
 | --- | --- | --- | --- | --- |
 | grpo | 4 | 32 / 64 | 32 | 标准基线，默认 |
+| grpo8 | 8 | 32 / 64 | 64 | 提高组内奖励方差，推荐 4B + vLLM |
 | economy | 2 | 16 / 32 | 16 | 减少采样，组内奖励相同的概率可能升高 |
 | dr_grpo | 4 | 32 / 64 | 32 | 按固定长度归一化损失，关闭奖励标准差缩放 |
 
@@ -148,6 +150,7 @@ uv run --locked --extra gpu bash train/run.sh smoke --gpus 0 --strategy dr_grpo
 | 批次 | micro=1，累积 32 条轨迹，单次 rollout 批量 8 条轨迹，vLLM 同时最多 4 条序列 |
 | 规模 | 每次优化约 8 题，默认 `full` 跑 625 次更新（约 20000 条轨迹）。以训练日志实际步数为准 |
 | 显存控制 | 梯度检查点、vLLM 比例 0.40，比例只影响推理引擎 |
+| 存档 | `save_total_limit=12`，避免长跑后早期更优验证点被清理 |
 | 日志 | 使用自定义 W&B 回调（`train/monitor.py`），保持 `report_to=none` 避免重复上报 |
 
 训练配置见 train/profiles.json。多轮接口参照 [ms-swift Multi-turn Training][ref-6]。
@@ -219,6 +222,7 @@ uv run --locked --extra gpu wandb sync /实际路径/wandb/offline-run-xxx
 | --- | --- |
 | reward | 训练采样的平均奖励，测试集准确率需单独运行评估 |
 | tools | 当前最多两轮且只允许一次编辑，平均轮数减一即工具调用率 |
+| zero_std、clip、len | 组内奖励零方差比例、生成截断率、平均回答长度（若底层框架返回） |
 | loss、kl、grad、lr | 损失、KL 散度、梯度范数、学习率 |
 | GiB、s/it、ETA | 峰值预留显存、本次启动以来平均每步耗时、预计剩余时间 |
 

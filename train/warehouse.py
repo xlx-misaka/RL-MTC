@@ -7,7 +7,9 @@ from pathlib import Path
 
 from PIL import Image
 
-PROMPTS = json.loads(Path(__file__).with_name("warehouse_prompts.json").read_text())
+PROMPTS = json.loads(
+    Path(__file__).with_name("warehouse_prompts.json").read_text(encoding="utf-8")
+)
 TOOLS = {"crop_sku_rows", "zoom_qty_cell", "collect_multi_rows", "crop_order_no"}
 ANOMALIES = {"单号冲突", "数量差异", "同 SKU 分行", "缺值遮挡"}
 

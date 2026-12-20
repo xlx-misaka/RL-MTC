@@ -9,7 +9,7 @@ def image_budget(tokens, adapter):
     if tokens is None and adapter:
         profile = Path(adapter).parent / "profile.json"
         if profile.is_file():
-            tokens = json.loads(profile.read_text()).get("image_tokens")
+            tokens = json.loads(profile.read_text(encoding="utf-8")).get("image_tokens")
     if tokens is not None and tokens < 1:
         raise ValueError("--image-tokens must be positive")
     return tokens if tokens is not None else 1152
@@ -44,7 +44,7 @@ def prepare(args, manifest):
                     if p.suffix in (".safetensors", ".bin", ".json")
                 }
     if getattr(args, "resume", False) and manifest.exists():
-        previous = json.loads(manifest.read_text())
+        previous = json.loads(manifest.read_text(encoding="utf-8"))
         if previous != config:
             changed = sorted(
                 k
@@ -60,7 +60,7 @@ def prepare(args, manifest):
                 f"Existing output: {args.out}. Use --resume with its saved config or a new --out."
             )
         manifest.parent.mkdir(parents=True, exist_ok=True)
-        with manifest.open("x") as f:
+        with manifest.open("x", encoding="utf-8") as f:
             json.dump(config, f, ensure_ascii=False, indent=2)
     return rows
 

@@ -32,7 +32,7 @@
     "data_seed": "42",
     "logging_steps": "1",
     "log_completions": "true",
-    "save_total_limit": "4",
+    "save_total_limit": "12",
     "save_only_model": "false",
     "report_to": "none"
   },
@@ -56,11 +56,15 @@
   "hardware": {
     "40": {
       "engine": "transformers",
-      "image_tokens": 768
+      "image_tokens": 768,
+      "memory": 0.35,
+      "sequences": 2
     },
     "48": {
       "engine": "transformers",
-      "image_tokens": 896
+      "image_tokens": 896,
+      "memory": 0.4,
+      "sequences": 4
     },
     "80": {
       "engine": "vllm",
@@ -92,6 +96,12 @@
       "loss_type": "dr_grpo",
       "scale_rewards": "none",
       "num_generations": 4,
+      "lora_rank": 32,
+      "lora_alpha": 64
+    },
+    "grpo8": {
+      "loss_type": "grpo",
+      "num_generations": 8,
       "lora_rank": 32,
       "lora_alpha": 64
     }

@@ -42,7 +42,7 @@ MODEL="$planner" uv run --locked --extra gpu bash train/run.sh full "${opts[@]}"
 ADAPTER=/实际路径/4B实验/checkpoint-625
 uv run --locked --extra gpu python train/eval_collab.py \
   --adapter "$ADAPTER" --split chart_val --limit 64 --image-tokens 768 \
-  --system "" --out outputs/collab/val64
+  --batch-size 4 --system "" --out outputs/collab/val64
 ```
 
 | 文件 | 8B 收到的输入 |

@@ -125,7 +125,7 @@ def main():
         a.model, a.adapter, a.image_tokens, a.max_new_tokens, a.batch_size
     )
     mode = "a" if a.resume else "x"
-    with a.out.open(mode) as dest:
+    with a.out.open(mode, encoding="utf-8") as dest:
         for start_idx in range(0, len(pending), a.batch_size):
             batch = pending[start_idx : start_idx + a.batch_size]
             images = []

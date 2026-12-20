@@ -24,17 +24,31 @@ def predict(generate, text, images):
     return generate([[user(text, len(images))]], [images])[0]
 
 
-def plan_rows(rows, data, generate, dest):
-    for row in rows:
-        with Image.open(data / row["images"][0]) as src, src.convert("RGB") as image:
+def plan_rows(rows, data, generate, dest, batch_size=1):
+    for start_idx in range(0, len(rows), batch_size):
+        chunk = rows[start_idx : start_idx + batch_size]
+        with ExitStack() as stack:
+            images = [
+                stack.enter_context(
+                    stack.enter_context(Image.open(data / row["images"][0])).convert(
+                        "RGB"
+                    )
+                )
+                for row in chunk
+            ]
+            messages_list = [
+                [user(prompt(row).removeprefix("<image>"))] for row in chunk
+            ]
             start = time.perf_counter()
-            first = predict(generate, prompt(row).removeprefix("<image>"), [image])
+            firsts = generate(messages_list, [[image] for image in images])
+            elapsed = (time.perf_counter() - start) / len(chunk)
+        for row, first in zip(chunk, firsts):
             call = parse(first, regions(row))
             record = {
                 "id": row["id"],
                 "first": first,
                 "tool": call,
-                "seconds": time.perf_counter() - start,
+                "seconds": elapsed,
             }
             print(json.dumps(record, ensure_ascii=False), file=dest, flush=True)
             yield record
@@ -65,6 +79,15 @@ def read_row(row, image, generate, plan=None, direct=None):
 
 
 def evaluate(a, loader=load_generator):
+    batch_size = getattr(a, "batch_size", 1)
+    if batch_size < 1:
+        raise ValueError("--batch-size must be >= 1")
+
+    def _load(model, adapter):
+        if batch_size > 1:
+            return loader(model, adapter, a.image_tokens, a.max_new_tokens, batch_size)
+        return loader(model, adapter, a.image_tokens, a.max_new_tokens)
+
     rows = prepare(a, a.out / "config.json")
     groups = {"base": None}
     if a.adapter:
@@ -80,9 +103,9 @@ def evaluate(a, loader=load_generator):
         if not pending:
             continue
         print(f"[PLAN ] {group} | {len(pending)} remaining", flush=True)
-        generate = loader(a.planner, adapter, a.image_tokens, a.max_new_tokens)
-        with cache.open("a") as dest:
-            plans[group].extend(plan_rows(pending, a.data, generate, dest))
+        generate = _load(a.planner, adapter)
+        with cache.open("a", encoding="utf-8") as dest:
+            plans[group].extend(plan_rows(pending, a.data, generate, dest, batch_size))
         del generate
         gc.collect()
         if loader is load_generator:
@@ -93,40 +116,135 @@ def evaluate(a, loader=load_generator):
     start = min(map(len, results.values()))
     if start < len(rows):
         print(f"[READ ] {a.reader} | {len(rows) - start} remaining", flush=True)
-        reader = loader(a.reader, None, a.image_tokens, a.max_new_tokens)
+        reader = _load(a.reader, None)
         with ExitStack() as stack:
             files = {
-                k: stack.enter_context((a.out / f"{k}.jsonl").open("a"))
+                k: stack.enter_context((a.out / f"{k}.jsonl").open("a", encoding="utf-8"))
                 for k in results
             }
-            for i in range(start, len(rows)):
-                row = rows[i]
-                with (
-                    Image.open(a.data / row["images"][0]) as src,
-                    src.convert("RGB") as image,
-                ):
-                    for key, dest in files.items():
-                        if i < len(results[key]):
-                            continue
-                        if key == "direct":
-                            result = read_row(row, image, reader)
-                        else:
-                            plan = plans[key][i]
-                            result = read_row(
-                                row,
-                                image,
-                                reader,
-                                (plan["first"], plan["tool"], plan["seconds"]),
-                                results["direct"][i],
-                            )
-                        results[key].append(result)
-                        print(
-                            json.dumps(result, ensure_ascii=False),
-                            file=dest,
-                            flush=True,
+            for chunk_start in range(start, len(rows), batch_size):
+                chunk_indices = list(
+                    range(chunk_start, min(chunk_start + batch_size, len(rows)))
+                )
+                with ExitStack() as img_stack:
+                    images = [
+                        img_stack.enter_context(
+                            img_stack.enter_context(
+                                Image.open(a.data / rows[i]["images"][0])
+                            ).convert("RGB")
                         )
-                if (i + 1) % 25 == 0 or i + 1 == len(rows):
-                    print(f"[READ ] {i + 1}/{len(rows)}", flush=True)
+                        for i in chunk_indices
+                    ]
+                    missing_direct = [
+                        pos
+                        for pos, i in enumerate(chunk_indices)
+                        if i >= len(results["direct"])
+                    ]
+                    if missing_direct:
+                        t0 = time.perf_counter()
+                        direct_outputs = reader(
+                            [
+                                [user(reader_prompt(rows[chunk_indices[pos]], None), 1)]
+                                for pos in missing_direct
+                            ],
+                            [[images[pos]] for pos in missing_direct],
+                        )
+                        direct_elapsed = (time.perf_counter() - t0) / len(
+                            missing_direct
+                        )
+                        for pos, final in zip(missing_direct, direct_outputs):
+                            row = rows[chunk_indices[pos]]
+                            result = {
+                                "id": row["id"],
+                                "image": row["images"][0],
+                                "source": row["source"],
+                                "first": final,
+                                "final": final,
+                                "tool": None,
+                                "correct": reward(final, row["solution"]),
+                                "solution": row["solution"],
+                                "seconds": direct_elapsed,
+                            }
+                            results["direct"].append(result)
+                            print(
+                                json.dumps(result, ensure_ascii=False),
+                                file=files["direct"],
+                                flush=True,
+                            )
+
+                    for key in groups:
+                        missing = [
+                            pos
+                            for pos, i in enumerate(chunk_indices)
+                            if i >= len(results[key])
+                        ]
+                        if not missing:
+                            continue
+                        pending_records = {}
+                        edit_items = []
+                        with ExitStack() as edit_stack:
+                            for pos in missing:
+                                i = chunk_indices[pos]
+                                row = rows[i]
+                                plan = plans[key][i]
+                                call = plan["tool"]
+                                if call:
+                                    edited = edit_stack.enter_context(
+                                        apply_edit(images[pos], regions(row), call)
+                                    )
+                                    edit_items.append((pos, i, row, plan, edited))
+                                else:
+                                    direct = results["direct"][i]
+                                    pending_records[pos] = {
+                                        **direct,
+                                        "first": plan["first"],
+                                        "seconds": plan["seconds"] + direct["seconds"],
+                                    }
+                            if edit_items:
+                                t0 = time.perf_counter()
+                                edited_outputs = reader(
+                                    [
+                                        [
+                                            user(
+                                                reader_prompt(row, plan["tool"]),
+                                                2,
+                                            )
+                                        ]
+                                        for _, _, row, plan, _ in edit_items
+                                    ],
+                                    [
+                                        [images[pos], edited]
+                                        for pos, _, _, _, edited in edit_items
+                                    ],
+                                )
+                                read_elapsed = (time.perf_counter() - t0) / len(
+                                    edit_items
+                                )
+                                for (pos, i, row, plan, _), final in zip(
+                                    edit_items, edited_outputs
+                                ):
+                                    pending_records[pos] = {
+                                        "id": row["id"],
+                                        "image": row["images"][0],
+                                        "source": row["source"],
+                                        "first": plan["first"],
+                                        "final": final,
+                                        "tool": plan["tool"],
+                                        "correct": reward(final, row["solution"]),
+                                        "solution": row["solution"],
+                                        "seconds": plan["seconds"] + read_elapsed,
+                                    }
+                        for pos in missing:
+                            result = pending_records[pos]
+                            results[key].append(result)
+                            print(
+                                json.dumps(result, ensure_ascii=False),
+                                file=files[key],
+                                flush=True,
+                            )
+                done = chunk_indices[-1] + 1
+                if done // 25 > chunk_start // 25 or done == len(rows):
+                    print(f"[READ ] {done}/{len(rows)}", flush=True)
     summary = {}
     for key, values in results.items():
         print(f"[{key}] ", end="")
@@ -138,7 +256,9 @@ def evaluate(a, loader=load_generator):
                 a.out / f"{before}.jsonl", a.out / f"{after}.jsonl"
             )
 
-    (a.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (a.out / "summary.json").write_text(
+        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def main():
@@ -158,6 +278,7 @@ def main():
         "--image-tokens", type=int, default=os.getenv("IMAGE_MAX_TOKEN_NUM")
     )
     cli.add_argument("--max-new-tokens", type=int, default=512)
+    cli.add_argument("--batch-size", type=int, default=1)
     cli.add_argument("--system", choices=[""], default="", help="No system prompt")
     cli.add_argument(
         "--resume",

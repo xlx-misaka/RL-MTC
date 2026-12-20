@@ -19,6 +19,9 @@ def format_step(step, total, logs):
     fields = [
         ("reward", "reward", ".3f"),
         ("tool_rate", "tools", ".1%"),
+        ("frac_reward_zero_std", "zero_std", ".1%"),
+        ("completions/clipped_ratio", "clip", ".1%"),
+        ("completions/mean_length", "len", ".0f"),
         ("loss", "loss", ".4f"),
         ("kl", "kl", ".4f"),
         ("grad_norm", "grad", ".3f"),
@@ -54,7 +57,9 @@ class TrainingMonitor(TrainerCallback):
         self.output = Path(args.output_dir)
         self.output.mkdir(parents=True, exist_ok=True)
         profile = json.loads(os.getenv("RLMTC_PROFILE", "{}"))
-        (self.output / "profile.json").write_text(json.dumps(profile, indent=2) + "\n")
+        (self.output / "profile.json").write_text(
+            json.dumps(profile, indent=2) + "\n", encoding="utf-8"
+        )
         self.start_step = state.global_step
         self.summary: dict[str, int | float | str] = {
             "start_step": self.start_step,
@@ -150,7 +155,7 @@ class TrainingMonitor(TrainerCallback):
             return
         path = self.output / "summary.json"
         self.summary["global_step"] = state.global_step
-        path.write_text(json.dumps(self.summary, indent=2) + "\n")
+        path.write_text(json.dumps(self.summary, indent=2) + "\n", encoding="utf-8")
         if self.run is not None:
             self.run.summary.update(self.summary)
             self.run.finish()

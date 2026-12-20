@@ -142,16 +142,19 @@ MODEL=models/Qwen3-VL-4B-Instruct uv run --locked --extra gpu python -m tests.te
 | 80 GB | vLLM colocate | 1,152 | A100 80GB，先试 grpo |
 | 96 GB | vLLM colocate | 1,152 | RTX PRO 6000，先试 grpo |
 
-Transformers 复用训练模型生成回答。大显存档也可加 `--engine transformers` 减少常驻显存。
+Transformers 复用训练模型生成回答。40/48 GB 档默认用 Transformers 保障 8B 安全；
+训练 4B 时（如单卡 A6000 48GB）可显式传 `--engine vllm`（并按需设 `IMAGE_MAX_TOKEN_NUM=1152`）加速采样。
+大显存档也可加 `--engine transformers` 减少常驻显存。
 以上为待实测预设，实际占用还受图片大小、序列长度和其他进程影响。
 
 | `--strategy` | 每题采样 | LoRA 秩 / alpha | 适用场景 |
 | --- | ---: | --- | --- |
 | `grpo` | 4 | 32 / 64 | 默认基线 |
+| `grpo8` | 8 | 32 / 64 | 降低二值奖励组内全对/全错零方差比例（推荐 4B） |
 | `economy` | 2 | 16 / 32 | 降低采样开销，观察组内奖励是否缺少差异 |
 | `dr_grpo` | 4 | 32 / 64 | 固定长度归一化损失，关闭奖励标准差缩放 |
 
-默认学习率为 `5e-6`，KL 系数为 `0.01`，每轮最多生成 512 个 token，并显式传入 `--system ""` 对齐评测。
+默认学习率为 `5e-6`，KL 系数为 `0.01`，每轮最多生成 512 个 token，`save_total_limit=12`，并显式传入 `--system ""` 对齐评测。
 每次更新约 8 道题，卡数改变时自动调整梯度累积。配置集中在 [profiles.json](train/profiles.json)。
 更多参数和预算计算见 [训练指南](docs/training.md)。
 

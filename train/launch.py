@@ -8,7 +8,7 @@ import shlex
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CONFIG = json.loads((ROOT / "train/profiles.json").read_text())
+CONFIG = json.loads((ROOT / "train/profiles.json").read_text(encoding="utf-8"))
 
 
 def gpu_ids(value):
@@ -248,7 +248,7 @@ def main():
             parser.error("RESUME must point to a Swift training checkpoint")
         old = checkpoint.parent / "profile.json"
         if old.exists():
-            saved = json.loads(old.read_text())
+            saved = json.loads(old.read_text(encoding="utf-8"))
             changed = [key for key in meta if key in saved and saved[key] != meta[key]]
             if changed:
                 parser.error(f"Resume mismatch: {', '.join(changed)}")

@@ -9,7 +9,7 @@ from pathlib import Path
 
 def read(path):
     result = {}
-    for line in Path(path).read_text().splitlines():
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
         row = json.loads(line)
         if row["id"] in result:
             raise ValueError("duplicate id")

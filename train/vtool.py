@@ -246,7 +246,10 @@ def reward(text, gold):
 def convert(folder, split, dest):
     counts = {"rows": 0, "no_boxes": 0, "max_prompt_chars": 0}
     dest.parent.mkdir(exist_ok=True, parents=True)
-    with (folder / (split + ".jsonl")).open() as src, dest.open("w") as dst:
+    with (
+        (folder / (split + ".jsonl")).open(encoding="utf-8") as src,
+        dest.open("w", encoding="utf-8") as dst,
+    ):
         for line in src:
             r = json.loads(line)
             path = (folder / r["images"][0]).resolve(strict=True)
