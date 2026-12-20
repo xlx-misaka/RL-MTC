@@ -57,6 +57,7 @@ uv、curl，以及支持硬件 BF16 和 CUDA 12.8 版 PyTorch 的 NVIDIA 环境�
 CPU 和 GPU 依赖组互斥，请按机器选择其一。
 
 **只想看训练配置**时，在有 Python 3.11 的机器运行下面的预览即可。无需下载数据和权重，也不占用 GPU。
+若准备使用 **Modal 无服务器 GPU** 运行，直接查看 [Modal 运行指南](docs/modal.md)。
 
 ```bash
 uv run --no-project --python 3.11 bash train/run.sh smoke \
@@ -293,6 +294,7 @@ unset IMAGE_MAX_TOKEN_NUM
 | `train/monitor.py` | 终端输出、本地日志和 W&B |
 | `train/eval.py`、`train/compare.py` | 贪心解码评估和配对比较 |
 | `train/eval_collab.py`、`train/eval_state.py` | 双模型对照、配置检查与断点续评 |
+| `modal_app.py`、`docs/modal.md` | Modal 无服务器 GPU 启动入口与使用指南 |
 | `train/warehouse.py`、`train/warehouse_prompts.json` | 双单裁剪、盲审提示和规则仲裁 |
 | `tests/` | 权重、数据、工具、梯度、日志和配置检查 |
 | `docs/` | 训练和数据说明，原项目 PPT 不随 AutoDL 套件分发 |
@@ -302,9 +304,9 @@ unset IMAGE_MAX_TOKEN_NUM
 
 ### 本地 CPU 检查
 
-在独立的 CPU 环境运行。`uv.lock` 仅锁定 Linux x86_64。
-Windows 本地请使用 WSL2/Linux，或直接运行 `python -m tests.test_vtool` 验证工具与评分逻辑。
-配置、监控和 `test_vtool` 检查无需权重。其余检查建议先准备好数据及模型目录。
+`uv.lock` 同时支持 Linux x86_64（基础 / `cpu` / `gpu` / `hub` / `modal`）与 Windows AMD64（基础 / `hub` / `modal`）。
+Windows 本地可直接运行 `uv sync --locked --extra modal` 执行离线测试（`test_vtool`、`test_collab`、`test_resume`、`test_modal_app`）及提交 Modal 任务；
+完整的 `cpu` / `gpu` 训练框架预检需在 Linux x86_64 或 WSL2 中运行。
 `cpu_step` 使用随机初始化的小模型检查 LoRA 梯度更新，不产出正式适配器。
 
 ```bash

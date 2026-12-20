@@ -44,9 +44,8 @@ python3 train/model.py --verify
 # python3 train/model.py --workers 8
 ```
 
-使用 Linux x86_64、Python 3.11、可运行 CUDA 12.8 PyTorch 的驱动。根目录 pyproject.toml 管理依赖，
-uv.lock 仅锁定 Linux x86_64 环境。
-Windows 本地请使用 WSL2/Linux，或仅运行 `python -m tests.test_vtool` 做离线逻辑自检。
+使用 Linux x86_64、Python 3.11、可运行 CUDA 12.8 PyTorch 的驱动。根目录 `pyproject.toml` 和 `uv.lock` 统一管理 Linux x86_64（基础 / `cpu` / `gpu` / `hub` / `modal`）与 Windows AMD64（基础 / `hub` / `modal`）。
+Windows 本地可直接执行 `uv sync --locked --extra modal` 运行离线测试或提交 Modal 任务；本地 `torch`/`ms-swift` 预检请在 WSL2/Linux 下运行。
 uv 不存在时先安装 uv。CPU 与 GPU 两组互斥，分别在本地和云端执行，不要在同一目录交替安装。
 
 ### 本地 CPU 预检
