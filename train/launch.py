@@ -76,9 +76,12 @@ def plan(stage, strategy, tier, count, engine, env):
             "IMAGE_MAX_TOKEN_NUM must be in 1..1152 for the two-image preset"
         )
     name = f"{strategy}-{count}x{tier}-{backend}"
+    model = Path(env.get("MODEL", ROOT / "models/Qwen3-VL-8B-Instruct")).resolve()
+    if model.name != "Qwen3-VL-8B-Instruct":
+        name = f"{model.name}-{name}"
     args = dict(CONFIG["base"], **policy)
     args.update(
-        model=Path(env.get("MODEL", ROOT / "models/Qwen3-VL-8B-Instruct")).resolve(),
+        model=model,
         external_plugins=ROOT / "train/refocus_plugin.py",
         dataset=ROOT / f"outputs/prepared/{split}.jsonl",
         output_dir=ROOT / "outputs" / stage / name,
@@ -209,7 +212,7 @@ def main():
         for s in set(json.loads(index.read_bytes())["weight_map"].values())
     ):
         parser.error(
-            f"Missing model index or shards in {model}. Run python train/model.py first."
+            f"Missing model index or shards in {model}. See README for model setup."
         )
     if "resume_from_checkpoint" in args:
         checkpoint = args["resume_from_checkpoint"]

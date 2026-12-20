@@ -1,8 +1,12 @@
 # RL-MTC · 仓配智核的视觉工具调用训练
 
 RL-MTC 研究一个具体问题：面对表格或图表，模型能否判断何时直接作答，何时先标出关键区域再读数？
-项目以 [Qwen3-VL-8B-Instruct][model] 为基座，使用 ms-swift、LoRA 和 GRPO
+默认以 [Qwen3-VL-8B-Instruct][model] 为基座，使用 ms-swift、LoRA 和 GRPO
 训练模型自主选择视觉工具，产出可加载的 LoRA 适配器、训练记录和逐题评估结果。
+
+**4B 规划 + 8B 读数**也可单独运行。用 `MODEL=models/Qwen3-VL-4B-Instruct`
+指定训练基座，通过 `train/eval_collab.py` 比较 8B 直答、4B 基座规划和 4B 训练后规划。
+见 [4B 下载、训练、三组评测与仓配盲审](docs/collaboration.md)。
 
 **当前范围**为仓配核单场景中的视觉读表与工具选择实验。训练数据来自公开的 VTool-R1 / ReFocus，
 依赖数据集提供的区域标注。真实仓单的区域定位、跨单据匹配、SKU 核验和异常拒答仍需单独实现与验证。
@@ -44,7 +48,8 @@ RL-MTC 研究一个具体问题：面对表格或图表，模型能否判断何�
 ## 快速开始
 
 命令使用 Bash。除解压步骤外，都在项目根目录运行。训练环境为 Linux x86_64、Python 3.11、
-uv、curl，以及支持硬件 BF16 和 CUDA 12.8 版 PyTorch 的 NVIDIA 环境（Turing 如 RTX 2080 Ti 不支持）。建议预留至少 100 GB 空闲磁盘。
+uv、curl，以及支持硬件 BF16 和 CUDA 12.8 版 PyTorch 的 NVIDIA 环境（Turing 如 RTX 2080 Ti 不支持）。
+建议预留至少 100 GB 空闲磁盘。
 CPU 和 GPU 依赖组互斥，请按机器选择其一。
 
 **只想看训练配置**时，在有 Python 3.11 的机器运行下面的预览即可。无需下载数据和权重，也不占用 GPU。
@@ -190,7 +195,8 @@ RESUME=/实际路径/checkpoint-50 \
 
 先用相同的 64 道验证题跑三组对照。以下示例沿用 40 GB 档的 768 个图像 token。
 换档时按 `profile.json` 调整整个对照实验的图像上限。评估只需要一张卡。
-`eval.py` 支持 `--batch-size`、`--resume` 断点续评、`--max-new-tokens`（默认 512）和 `--image-tokens`（别名 `--image-max-tokens`）。
+`eval.py` 支持 `--batch-size`、`--resume` 断点续评、`--max-new-tokens`（默认 512）
+和 `--image-tokens`（别名 `--image-max-tokens`）。
 未使用 `--resume` 时每个输出文件只能新建一次，重复实验请换目录。
 
 ```bash
@@ -231,14 +237,15 @@ unset IMAGE_MAX_TOKEN_NUM
 
 ### 本地 CPU 检查
 
-在独立的 CPU 环境运行。`uv.lock` 仅锁定 Linux x86_64（Windows 本地请使用 WSL2/Linux，或直接运行 `python -m tests.test_vtool` 验证工具与评分逻辑）。
+在独立的 CPU 环境运行。`uv.lock` 仅锁定 Linux x86_64。
+Windows 本地请使用 WSL2/Linux，或直接运行 `python -m tests.test_vtool` 验证工具与评分逻辑。
 配置、监控和 `test_vtool` 检查无需权重。其余检查建议先准备好数据及模型目录。
 `cpu_step` 使用随机初始化的小模型检查 LoRA 梯度更新，不产出正式适配器。
 
 ```bash
 uv sync --locked --extra cpu
 uv run --locked --extra cpu python -m tests.test_vtool
-uv run --locked --extra cpu python -m unittest tests.test_profiles
+uv run --locked --extra cpu python -m unittest tests.test_profiles tests.test_collab
 uv run --locked --extra cpu python -m tests.test_monitor
 uv run --locked --extra cpu python -m tests.check_weights
 uv run --locked --extra cpu python -m tests.check --swift

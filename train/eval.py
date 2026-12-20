@@ -11,9 +11,9 @@ from pathlib import Path
 from PIL import Image
 
 try:
-    from train.vtool import ANSWER, apply_edit, parse, prompt, regions, reward
+    from train.vtool import apply_edit, edited_prompt, parse, prompt, regions, reward
 except ImportError:
-    from vtool import ANSWER, apply_edit, parse, prompt, regions, reward
+    from vtool import apply_edit, edited_prompt, parse, prompt, regions, reward
 
 
 def _load_completed(path):
@@ -50,10 +50,66 @@ def _print_summary(results):
     print(summary)
 
 
+def load_generator(model_path, adapter, image_tokens, max_new_tokens, batch_size=1):
+    import torch
+    from peft import PeftModel
+    from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+
+    model = Qwen3VLForConditionalGeneration.from_pretrained(
+        model_path, dtype=torch.bfloat16, device_map={"": 0}
+    )
+    if adapter:
+        model = PeftModel.from_pretrained(model, adapter)
+    model.eval()
+    processor = AutoProcessor.from_pretrained(model_path)
+    profile = Path(adapter).parent / "profile.json" if adapter else None
+    tokens = image_tokens
+    if tokens is None and profile and profile.exists():
+        tokens = json.loads(profile.read_text()).get("image_tokens")
+    processor.image_processor.size["longest_edge"] = (tokens or 1152) * 32**2
+    if batch_size > 1:
+        processor.tokenizer.padding_side = "left"
+        if processor.tokenizer.pad_token_id is None:
+            processor.tokenizer.pad_token_id = processor.tokenizer.eos_token_id
+
+    @torch.inference_mode()
+    def generate_batch(messages_list, images_list):
+        texts = [
+            processor.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True
+            )
+            for messages in messages_list
+        ]
+        images = images_list[0] if len(texts) == 1 else images_list
+        x = processor(
+            text=texts,
+            images=images,
+            return_tensors="pt",
+            padding=len(texts) > 1,
+        ).to("cuda")
+        y = model.generate(**x, max_new_tokens=max_new_tokens, do_sample=False)
+        prompt_len = x.input_ids.shape[1]
+        return [
+            processor.decode(seq[prompt_len:], skip_special_tokens=True).strip()
+            for seq in y
+        ]
+
+    return generate_batch
+
+
+def user(text, count=1):
+    return {
+        "role": "user",
+        "content": [{"type": "image"} for _ in range(count)]
+        + [{"type": "text", "text": text}],
+    }
+
+
 def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--model", default="models/Qwen3-VL-8B-Instruct")
     cli.add_argument("--adapter")
+    cli.add_argument("--system", choices=[""], default="", help="No system prompt")
     cli.add_argument("--data", type=Path, default=Path("data/vtool"))
     cli.add_argument("--split", default="chart_val")
     cli.add_argument("--limit", type=int, default=0)
@@ -98,55 +154,9 @@ def main():
         _print_summary(results)
         return
 
-    import torch
-    from peft import PeftModel
-    from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
-
-    model = Qwen3VLForConditionalGeneration.from_pretrained(
-        a.model, dtype=torch.bfloat16, device_map={"": 0}
+    generate_batch = load_generator(
+        a.model, a.adapter, a.image_tokens, a.max_new_tokens, a.batch_size
     )
-    if a.adapter:
-        model = PeftModel.from_pretrained(model, a.adapter)
-    model.eval()
-    processor = AutoProcessor.from_pretrained(a.model)
-    profile = Path(a.adapter).parent / "profile.json" if a.adapter else None
-    tokens = a.image_tokens
-    if tokens is None and profile and profile.exists():
-        tokens = json.loads(profile.read_text()).get("image_tokens")
-    processor.image_processor.size["longest_edge"] = (tokens or 1152) * 32**2
-    if a.batch_size > 1:
-        processor.tokenizer.padding_side = "left"
-        if processor.tokenizer.pad_token_id is None:
-            processor.tokenizer.pad_token_id = processor.tokenizer.eos_token_id
-
-    @torch.inference_mode()
-    def generate_batch(messages_list, images_list):
-        texts = [
-            processor.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True
-            )
-            for messages in messages_list
-        ]
-        images = images_list[0] if len(texts) == 1 else images_list
-        x = processor(
-            text=texts,
-            images=images,
-            return_tensors="pt",
-            padding=len(texts) > 1,
-        ).to("cuda")
-        y = model.generate(**x, max_new_tokens=a.max_new_tokens, do_sample=False)
-        prompt_len = x.input_ids.shape[1]
-        return [
-            processor.decode(seq[prompt_len:], skip_special_tokens=True).strip()
-            for seq in y
-        ]
-
-    def user(text):
-        return {
-            "role": "user",
-            "content": [{"type": "image"}, {"type": "text", "text": text}],
-        }
-
     mode = "a" if resuming else "x"
     with a.out.open(mode) as dest:
         for start_idx in range(0, len(pending), a.batch_size):
@@ -179,7 +189,7 @@ def main():
                         edited_images.append(edited)
                         msgs = messages_list[idx] + [
                             {"role": "assistant", "content": first},
-                            user("Edited view. " + ANSWER),
+                            user(edited_prompt(call, boxes)),
                         ]
                         followup_indices.append(idx)
                         followup_messages.append(msgs)
@@ -188,7 +198,9 @@ def main():
                 t2_per_item = 0.0
                 if followup_indices:
                     t2_start = time.perf_counter()
-                    followup_outputs = generate_batch(followup_messages, followup_images)
+                    followup_outputs = generate_batch(
+                        followup_messages, followup_images
+                    )
                     t2_per_item = (time.perf_counter() - t2_start) / len(
                         followup_indices
                     )

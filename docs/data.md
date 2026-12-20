@@ -21,7 +21,8 @@ table_train/test 共 709/304 题。新构建的表格元数据以列表 `[label,
 不要把 pilot 或 smoke 再叠加进全量训练集。
 
 上传包包含 smoke_32、pilot_5000 和三份评估 JSONL 及其所需图片。smoke 是 pilot 的前 32 题。
-构建时可用 `python prep/build.py --table-repeat 3`（默认 3）对有效非泄漏的表格训练题过采样，再用有效图表题补足至 5000 条（不修改原始 `table_train.jsonl`）；
+构建时可用 `python prep/build.py --table-repeat 3`（默认 3）对有效非泄漏的表格训练题过采样，
+再用有效图表题补足至 5000 条（不修改原始 `table_train.jsonl`）；
 按图片文件 SHA-256 排除与三份评估集重合的图片，过滤无有效正面积框的样本，保留同表不同题。
 没有做视觉近重复检测。该抽样分数不等同论文复现实验。
 

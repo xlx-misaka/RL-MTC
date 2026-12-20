@@ -10,7 +10,7 @@ from peft import LoraConfig, get_peft_model
 from PIL import Image
 from transformers import AutoConfig, AutoProcessor, Qwen3VLForConditionalGeneration
 
-from train.vtool import ANSWER, apply_edit, prompt, regions, reward
+from train.vtool import apply_edit, edited_prompt, prompt, regions, reward
 
 base = "models/Qwen3-VL-8B-Instruct"
 
@@ -81,7 +81,7 @@ def main():
     msgs = [
         user(prompt(row).removeprefix("<image>")),
         {"role": "assistant", "content": json.dumps(action)},
-        user("Edited view. " + ANSWER),
+        user(edited_prompt(action, boxes)),
     ]
     question = processor.apply_chat_template(
         msgs, tokenize=False, add_generation_prompt=True

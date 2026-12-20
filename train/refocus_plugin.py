@@ -13,11 +13,11 @@ from swift.rollout import MultiTurnScheduler, multi_turns
 
 try:
     from train.monitor import TrainingMonitor
-    from train.vtool import ANSWER, apply_edit, parse, reward
+    from train.vtool import apply_edit, edited_prompt, parse, reward
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from monitor import TrainingMonitor
-    from vtool import ANSWER, apply_edit, parse, reward
+    from vtool import apply_edit, edited_prompt, parse, reward
 
 
 def _extract_text(completion):
@@ -76,7 +76,7 @@ class ReFocusTurn(MultiTurnScheduler):
         second = base64.b64encode(image_bytes.getvalue()).decode("ascii")
         infer_request.images = [source, second]
         infer_request.messages.append(
-            {"role": "user", "content": "<image>Edited view. " + ANSWER}
+            {"role": "user", "content": "<image>" + edited_prompt(call, boxes)}
         )
         return {
             "infer_request": infer_request,
