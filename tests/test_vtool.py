@@ -243,14 +243,18 @@ def test_launch_4b_vllm_and_grpo8():
     for tier in ("40", "48", "80", "96"):
         for count in (1, 2, 4, 8):
             a, m = plan("smoke", "grpo8", tier, count, "auto", {})
-            assert a["gradient_accumulation_steps"] * count == m["trajectories_per_step"]
+            assert (
+                a["gradient_accumulation_steps"] * count == m["trajectories_per_step"]
+            )
             assert m["num_generations"] == 8
     try:
         plan("smoke", "grpo", "40", 2, "auto", {"SEQS": "2"})
     except ValueError:
         pass
     else:
-        raise AssertionError("Expected ValueError for SEQS on auto transformers profile")
+        raise AssertionError(
+            "Expected ValueError for SEQS on auto transformers profile"
+        )
 
 
 def main():

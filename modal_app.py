@@ -14,24 +14,26 @@ from pathlib import Path
 
 import modal
 
+from prep.sources import RUNTIME_FILES, SOURCE_DIRS
+from train import PLANNER, READER, check_planner_path
+from train.launch import CONFIG as TRAINING_CONFIG
+
 APP_NAME = "rl-mtc"
 VOLUME_NAME = "rlmtc-state"
 VOLUME_MOUNT = "/vol"
 APP_DIR = "/app"
-IGNORE_PATTERNS = [
-    ".git",
-    ".venv",
-    "__pycache__",
-    "*.pyc",
-    "data",
-    "models",
-    "outputs",
-    "dist",
-    "docs/*.pptx",
-]
+
+
+# Modal calls this predicate for relative directories as well as files.
+def ignore_upload(path: Path) -> bool:
+    if path.as_posix() not in SOURCE_DIRS and path.as_posix() not in RUNTIME_FILES:
+        return True
+    return path.is_symlink() or path.parent.is_symlink()
+
+
 MODEL_ALIASES = {
-    "4b": "models/Qwen3-VL-4B-Instruct",
-    "8b": "models/Qwen3-VL-8B-Instruct",
+    "4b": PLANNER,
+    "8b": READER,
 }
 
 app = modal.App(APP_NAME)
@@ -47,7 +49,7 @@ CPU_IMAGE = (
             "PYTHONUNBUFFERED": "1",
         }
     )
-    .add_local_dir(".", APP_DIR, ignore=IGNORE_PATTERNS)
+    .add_local_dir(".", APP_DIR, ignore=ignore_upload)
 )
 
 GPU_IMAGE = (
@@ -61,7 +63,7 @@ GPU_IMAGE = (
             "PYTHONUNBUFFERED": "1",
         }
     )
-    .add_local_dir(".", APP_DIR, ignore=IGNORE_PATTERNS)
+    .add_local_dir(".", APP_DIR, ignore=ignore_upload)
 )
 
 
@@ -76,13 +78,25 @@ def gpu_ids_for_count(count: int) -> str:
     return ",".join(str(i) for i in range(count))
 
 
+def resolve_wandb_mode(mode: str, secret: str) -> str:
+    if mode == "auto":
+        return "online" if secret.strip() else "offline"
+    if mode not in {"online", "offline", "disabled"}:
+        raise ValueError("Choose auto, online, offline or disabled for --wandb-mode")
+    if mode == "online" and not secret.strip():
+        raise ValueError("Online W&B requires --wandb-secret containing WANDB_API_KEY")
+    return mode
+
+
 def build_train_cmd(
     stage: str,
     model: str,
     strategy: str = "grpo",
     engine: str = "auto",
     gpus: str = "0",
+    memory: int = 0,
 ) -> list[str]:
+    check_planner_path(resolve_model_dir(model))
     return [
         "bash",
         "train/run.sh",
@@ -91,6 +105,8 @@ def build_train_cmd(
         resolve_model_dir(model),
         "--gpus",
         gpus,
+        "--memory",
+        str(memory) if memory else "auto",
         "--strategy",
         strategy,
         "--engine",
@@ -210,7 +226,7 @@ def _run_checked(
         while not stop.wait(commit_interval):
             try:
                 VOLUME.commit()
-            except Exception as exc:
+            except (modal.exception.Error, OSError) as exc:
                 print(f"[MODAL] Periodic volume commit warning: {exc}", flush=True)
 
     worker = threading.Thread(target=periodic_commit, daemon=True)
@@ -258,22 +274,16 @@ def download_models(
         if item == "8b":
             _run_checked(["python", "train/model.py", "--workers", str(workers)])
         elif item == "4b":
-            from huggingface_hub import HfApi, snapshot_download
-
-            repo_id = "Qwen/Qwen3-VL-4B-Instruct"
-            local_dir = resolve_model_dir("4b")
-            revision = revision_4b or None
-            print(f"[MODAL] Downloading {repo_id} -> {local_dir}", flush=True)
-            snapshot_download(
-                repo_id=repo_id,
-                local_dir=local_dir,
-                revision=revision,
+            _run_checked(
+                [
+                    "python",
+                    "train/download_4b.py",
+                    "--workers",
+                    str(workers),
+                    "--revision",
+                    revision_4b,
+                ]
             )
-            sha = HfApi().model_info(repo_id=repo_id, revision=revision).sha
-            rev_file = Path(local_dir) / ".modal_revision.txt"
-            rev_file.write_text(f"{sha}\n", encoding="utf-8")
-            print(f"[MODAL] Saved 4B revision: {sha}", flush=True)
-            VOLUME.commit()
         else:
             raise ValueError(f"Unsupported model alias: {item}. Use 4b, 8b, or 4b,8b.")
 
@@ -315,6 +325,7 @@ def preflight_job(model: str = "4b") -> None:
 def train_job(
     stage: str = "smoke",
     model: str = "4b",
+    memory: int = 0,
     strategy: str = "grpo",
     engine: str = "auto",
     image_tokens: int = 0,
@@ -322,10 +333,13 @@ def train_job(
     vllm_mem: float = 0.0,
     gen_batch: int = 0,
     resume: str = "",
+    allow_legacy_resume: bool = False,
     wandb_mode: str = "offline",
     wandb_project: str = "RL-MTC",
     wandb_name: str = "",
 ) -> None:
+    if wandb_mode == "online" and not os.environ.get("WANDB_API_KEY", "").strip():
+        raise ValueError("The Modal Secret must contain WANDB_API_KEY")
     import torch
 
     _link_volume()
@@ -349,7 +363,11 @@ def train_job(
         env["GEN_BATCH"] = str(gen_batch)
     if resume:
         env["RESUME"] = resume
-    cmd = build_train_cmd(stage, model, strategy=strategy, engine=engine, gpus=gpus)
+    cmd = build_train_cmd(
+        stage, model, strategy=strategy, engine=engine, gpus=gpus, memory=memory
+    )
+    if allow_legacy_resume:
+        cmd.append("--allow-legacy-resume")
     _run_checked(cmd, env=env)
 
 
@@ -362,6 +380,8 @@ def train_job(
     volumes={VOLUME_MOUNT: VOLUME},
 )
 def eval_single_job(
+    validation_run: str = "",
+    interval: int = 100,
     model: str = "4b",
     adapter: str = "",
     split: str = "chart_val",
@@ -374,6 +394,25 @@ def eval_single_job(
     out: str = "outputs/eval/result.jsonl",
 ) -> None:
     _link_volume()
+    if validation_run:
+        _run_checked(
+            [
+                "python",
+                "-m",
+                "train.validate",
+                "--run",
+                validation_run,
+                "--model",
+                resolve_model_dir(model),
+                "--limit",
+                str(limit),
+                "--interval",
+                str(interval),
+                "--batch-size",
+                str(batch_size),
+            ]
+        )
+        return
     cmd = build_eval_cmd(
         model=model,
         out=out,
@@ -431,16 +470,20 @@ def _with_runtime(fn, gpu: str, wandb_secret: str = "", hf_secret: str = ""):
         secrets.append(modal.Secret.from_name(wandb_secret))
     if hf_secret:
         secrets.append(modal.Secret.from_name(hf_secret))
-    opts = {"gpu": gpu}
-    if secrets:
-        opts["secrets"] = secrets
-    return fn.with_options(**opts)
+    return (
+        fn.with_options(gpu=gpu, secrets=secrets)
+        if secrets
+        else fn.with_options(gpu=gpu)
+    )
 
 
 @app.local_entrypoint()
 def main(
     task: str = "preflight",
+    run_dir: str = "",
+    interval: int = 100,
     gpu: str = "L40S",
+    memory: int = 0,
     models: str = "4b",
     model: str = "4b",
     planner: str = "4b",
@@ -462,9 +505,10 @@ def main(
     batch_size: int = 4,
     max_new_tokens: int = 512,
     resume: str = "",
+    allow_legacy_resume: bool = False,
     resume_eval: bool = False,
     out: str = "",
-    wandb_mode: str = "offline",
+    wandb_mode: str = "auto",
     wandb_project: str = "RL-MTC",
     wandb_name: str = "",
     wandb_secret: str = "",
@@ -480,11 +524,23 @@ def main(
     elif task == "preflight":
         _with_runtime(preflight_job, gpu=gpu, hf_secret=hf_secret).remote(model=model)
     elif task == "train":
+        check_planner_path(resolve_model_dir(model))
+        wandb_mode = resolve_wandb_mode(wandb_mode, wandb_secret)
+        if memory and str(memory) not in TRAINING_CONFIG["hardware"]:
+            raise ValueError("Unsupported per-GPU --memory tier")
+        if (
+            stage not in TRAINING_CONFIG["stages"]
+            or strategy not in TRAINING_CONFIG["strategies"]
+        ):
+            raise ValueError("Unknown training stage or strategy")
+        if engine not in {"auto", "transformers", "vllm"}:
+            raise ValueError("Unsupported training engine")
         _with_runtime(
             train_job, gpu=gpu, wandb_secret=wandb_secret, hf_secret=hf_secret
         ).remote(
             stage=stage,
             model=model,
+            memory=memory,
             strategy=strategy,
             engine=engine,
             image_tokens=image_tokens,
@@ -492,9 +548,20 @@ def main(
             vllm_mem=vllm_mem,
             gen_batch=gen_batch,
             resume=resume,
+            allow_legacy_resume=allow_legacy_resume,
             wandb_mode=wandb_mode,
             wandb_project=wandb_project,
             wandb_name=wandb_name,
+        )
+    elif task == "validate":
+        if not run_dir:
+            raise ValueError("Specify --run-dir from the READY log")
+        _with_runtime(eval_single_job, gpu=gpu, hf_secret=hf_secret).remote(
+            validation_run=run_dir,
+            model=model,
+            limit=limit or 64,
+            interval=interval,
+            batch_size=batch_size,
         )
     elif task == "eval":
         output = out or f"outputs/eval/{split}.jsonl"
@@ -526,5 +593,5 @@ def main(
         )
     else:
         raise ValueError(
-            f"Unknown --task '{task}'. Choose one of: prep, download, preflight, train, eval, collab."
+            f"Unknown --task '{task}'. Choose one of: prep, download, preflight, train, validate, eval, collab."
         )

@@ -14,6 +14,7 @@ from PIL import Image
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from train import PLANNER
 from train.eval_state import completed, prepare
 from train.vtool import apply_edit, edited_prompt, parse, prompt, regions, reward
 
@@ -92,7 +93,7 @@ def user(text, count=1):
 
 def main():
     cli = argparse.ArgumentParser()
-    cli.add_argument("--model", default="models/Qwen3-VL-8B-Instruct")
+    cli.add_argument("--model", default=PLANNER)
     cli.add_argument("--adapter")
     cli.add_argument("--system", choices=[""], default="", help="No system prompt")
     cli.add_argument("--data", type=Path, default=Path("data/vtool"))

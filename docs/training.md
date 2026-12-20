@@ -1,14 +1,15 @@
 # RL-MTC｜单机单卡与多卡 ReFocus 训练方案
 
-目标是在 Qwen3-VL-8B-Instruct 上学习何时直接回答，何时对表格行列或柱状图做一次视觉编辑后再答。
+目标是在 Qwen3-VL-4B-Instruct 上学习何时直接回答，何时对表格行列或柱状图做一次视觉编辑后再答。
 此次只用 VTool-R1 / ReFocus 数据，跳过 SFT。仓配双单核验、中文 SKU 读取、遮挡拒答的效果必须另行评测。
 本方案不把原论文成绩写成本地训练结果。
 
 ## 1. 文件和使用范围
 
-- 基座放在 `models/Qwen3-VL-8B-Instruct`。来自 [Qwen 官方模型][ref-1]，
-  固定 revision `0c351dd01ed87e9c1b53cbc748cba10e6187ff3b`，保留原始权重、分词器、图像处理器和聊天模板。
-  只训练 LoRA。
+- 基座放在 `models/Qwen3-VL-4B-Instruct`。来自 [Qwen 官方模型][ref-1]，
+  下载版本记录在 `.modal_revision.txt`。只更新 4B 的 LoRA，奖励来自 4B 的答案。
+  冻结的 8B 在[协同评测](collaboration.md)时接入。
+
 - 数据和工具参考 [VTool-R1][ref-2]、[training-v2][ref-3]、
   [ReFocus][ref-4] 和 [VTOOL 图表集][ref-5]。论文和仓库应在报告中引用。
   数据处理及原划分的重复图片见 docs/data.md。
@@ -27,9 +28,9 @@
 
 ## 2. 租卡前与环境
 
-预算示例按单卡 96GB PRO 6000 计算，且要求 Ampere+（SM 8.0+）原生支持硬件 BF16。
+默认环境为单张 RTX 6000 Ada 48 GB，要求 Ampere+（SM 8.0+）原生支持硬件 BF16。
 Turing 显卡（如 RTX 2080 Ti）不支持。优先备好 100GB 以上空闲盘和充足主存。运行命令的工作目录为项目根。
-上传 dist/rlmtc-kit.tar 和 models/Qwen3-VL-8B-Instruct/ 到租用实例。若使用预打包的训练套件，按以下命令解开。
+上传 dist/rlmtc-kit.tar 和 models/Qwen3-VL-4B-Instruct/ 到租用实例。若使用预打包的训练套件，按以下命令解开。
 磁盘已有 data/vtool 的本地项目无需解包数据。不要在已装好其他项目依赖的共享环境覆盖安装。
 
 ```bash
@@ -38,14 +39,14 @@ cd /root/autodl-tmp/RL-MTC
 tar -xf ../rlmtc-kit.tar
 mkdir -p data/vtool
 tar -xf data/vtool_autodl.tar -C data/vtool
-# 如已上传完整模型文件夹，使用此命令验证。缺文件时报错。
-python3 train/model.py --verify
-# 仅在未上传模型时，从固定 revision 下载，支持按分段续传
-# python3 train/model.py --workers 8
+# 未上传 4B 时执行
+uv run --locked --extra hub python train/download_4b.py
 ```
 
-使用 Linux x86_64、Python 3.11、可运行 CUDA 12.8 PyTorch 的驱动。根目录 `pyproject.toml` 和 `uv.lock` 统一管理 Linux x86_64（基础 / `cpu` / `gpu` / `hub` / `modal`）与 Windows AMD64（基础 / `hub` / `modal`）。
-Windows 本地可直接执行 `uv sync --locked --extra modal` 运行离线测试或提交 Modal 任务；本地 `torch`/`ms-swift` 预检请在 WSL2/Linux 下运行。
+使用 Linux x86_64、Python 3.11、可运行 CUDA 12.8 PyTorch 的驱动。
+根目录的依赖清单和锁文件支持 Linux x86_64 与 Windows AMD64。
+Windows 本地可直接执行 `uv sync --locked --extra modal` 运行离线测试或提交 Modal 任务。
+本地 `torch`/`ms-swift` 预检请在 WSL2/Linux 下运行。
 uv 不存在时先安装 uv。CPU 与 GPU 两组互斥，分别在本地和云端执行，不要在同一目录交替安装。
 
 ### 本地 CPU 预检
@@ -59,7 +60,7 @@ uv run --locked --extra cpu python -m tests.check_weights
 ```
 
 test_turn.py 通过脚本回复检查 ms-swift Agent Loop，cpu_step.py 对随机小模型做双图前向与 LoRA 更新，
-不读取 8B 权重。check_weights.py 用空模型比对权重索引及形状。以上不测准确率。
+只用 4B 的配置和处理器。check_weights.py 用空模型比对权重索引及形状。以上不测准确率。
 
 ### AutoDL GPU 环境
 
@@ -81,8 +82,7 @@ mkdir -p outputs
 uv pip freeze > outputs/versions.txt
 ```
 
-目录脱机搬运后先确认模型文件夹层级和 data/vtool/images 都正确。下载器只用 Python 标准库和 curl。
-下载临时分段在 `models/.chunks-*`，校验成功后清理。上游文件哈希不匹配会停止。
+目录脱机搬运后先确认模型文件夹层级和 data/vtool/images 都正确。训练阶段无需准备 8B。
 
 ## 3. 实验设计
 
@@ -95,13 +95,14 @@ uv pip freeze > outputs/versions.txt
 | 每卡标称显存 | 默认生成引擎 | 每图 token 上限 | 建议起点 |
 | --- | --- | --- | --- |
 | 40GB | Transformers | 768 | 双 A100 先试 economy |
-| 48GB | Transformers | 896 | 单 RTX 6000 Ada 先试 economy |
+| 48GB | Transformers | 896 | 单 RTX 6000 Ada 默认 grpo |
 | 80GB | vLLM colocate | 1152 | grpo |
 | 96GB | vLLM colocate | 1152 | grpo |
 
-按最小卡的总显存选择档位，允许标称值有 6% 偏差。未扣除其他进程占用。
-可用 `--memory 40` 手动选较低档位。40/48GB 档默认复用训练模型生成，避免 8B 常驻额外推理模型；
-训练 4B 时（如 A6000 48GB）可显式传 `--engine vllm`（48GB 预设 `memory=0.4, sequences=4`，40GB 预设 `memory=0.35, sequences=2`）启用 vLLM colocate 加速。
+自动模式按最小卡的总显存选择档位，允许标称值有 6% 偏差。未扣除其他进程占用。
+可用 `--memory 40` 手动选较低档位。40/48GB 档默认复用训练模型生成，减少额外显存占用。
+训练 4B 时（如 A6000 48GB）可显式传 `--engine vllm` 启用 vLLM colocate。
+48GB 预设 `memory=0.4, sequences=4`，40GB 预设 `memory=0.35, sequences=2`。
 80/96GB 档可加 `--engine transformers` 降低占用。
 所有档位都是预设，未经 GPU 实测。先在目标卡跑 smoke，再用 pilot 估算费用。
 图表小字可能受降分辨率影响，记录并统一对照组的图像上限。
@@ -115,13 +116,13 @@ uv pip freeze > outputs/versions.txt
 
 economy 同时改变采样数和 LoRA 容量，适合预算试跑。观察 `train/frac_reward_zero_std`，
 若大量组没有奖励差异，优先试标准策略。dr_grpo 适合比较长度偏差，未保证准确率提升。
-例如双卡标准策略每卡累积 16 步，economy 每卡累积 8 步。
+单卡标准策略每次更新累积 32 步。双卡标准策略每卡累积 16 步，economy 每卡累积 8 步。
 
 ```bash
 # 本地预览，明确指定每卡显存。预览不检查 GPU、权重或数据。
-bash train/run.sh full --gpus 0,1 --memory 40 --strategy grpo --dry-run
-# 双卡，保持后续训练阶段的参数一致
-opts=(--gpus 0,1 --strategy economy)
+bash train/run.sh full --dry-run
+# 单卡默认配置，双卡可替换为 opts=(--gpus 0,1 --memory 40)
+opts=(--gpus 0 --memory 48)
 uv run --locked --extra gpu bash train/run.sh smoke "${opts[@]}"
 uv run --locked --extra gpu bash train/run.sh pilot "${opts[@]}"
 uv run --locked --extra gpu bash train/run.sh full "${opts[@]}"
@@ -129,26 +130,27 @@ uv run --locked --extra gpu bash train/run.sh full "${opts[@]}"
 uv run --locked --extra gpu bash train/run.sh smoke --gpus 0 --strategy dr_grpo
 ```
 
-`--gpus` 覆盖 `CUDA_VISIBLE_DEVICES`，默认沿用该变量，未设置时选 0。
+`--gpus` 覆盖 `CUDA_VISIBLE_DEVICES`，默认只选第一张可见卡，未设置时选 0。
+单卡默认使用 48 GB 档，40 GB 卡自动降档。更大显存可指定 `--memory auto`。
 使用单机启动入口即可，无需额外 torchrun。每个阶段按策略、卡数、档位和引擎分目录。
 主进程记录 W&B 和 `profile.json`。断点续训时保留原选项，使用 `RESUME` 指向 checkpoint 目录。
 `GEN_BATCH` 必须同时为每题采样数和全局微批量的倍数，且整除每次更新的轨迹数。
 `SEQS` 和 `VLLM_MEM` 只适用于 vLLM。
 
-### 单卡 96GB 默认实验
+### 单卡 48 GB 默认实验
 
 | 选项 | 数值 |
 | --- | --- |
-| 基座 | BF16 Qwen3-VL-8B-Instruct，冻结视觉编码器和连接层 |
+| 基座 | BF16 Qwen3-VL-4B-Instruct，冻结视觉编码器和连接层 |
 | 可训练部分 | 语言层线性投影 LoRA，r=32、alpha=64、dropout=0 |
-| 强化学习 | ms-swift 4.6.2 GRPO，vLLM colocate，标准结果奖励，KL beta=0.01 |
+| 强化学习 | ms-swift 4.6.2 GRPO，Transformers，标准结果奖励，KL beta=0.01 |
 | 学习率 | 5e-6，warmup_ratio=0.03，最大梯度范数 1 |
 | 采样 | 默认每题 4 条（`grpo`），温度 1，top_p=0.95，随机种子 42 |
-| 序列 | 总长上限配置 4096，单次生成最多 512，最多两次生成，每图设置 1152 视觉 token 上限 |
+| 序列 | 总长上限配置 4096，单次生成最多 512，最多两次生成，每图设置 896 视觉 token 上限 |
 | 系统提示 | 显式 `--system ""` 对齐评测 |
-| 批次 | micro=1，累积 32 条轨迹，单次 rollout 批量 8 条轨迹，vLLM 同时最多 4 条序列 |
+| 批次 | micro=1，累积 32 条轨迹，单次 rollout 批量 4 条轨迹 |
 | 规模 | 每次优化约 8 题，默认 `full` 跑 625 次更新（约 20000 条轨迹）。以训练日志实际步数为准 |
-| 显存控制 | 梯度检查点、vLLM 比例 0.40，比例只影响推理引擎 |
+| 显存控制 | 梯度检查点，生成时复用训练模型 |
 | 存档 | `save_total_limit=12`，避免长跑后早期更优验证点被清理 |
 | 日志 | 使用自定义 W&B 回调（`train/monitor.py`），保持 `report_to=none` 避免重复上报 |
 
@@ -268,7 +270,8 @@ RESUME=/实际路径/checkpoint-50 uv run --locked --extra gpu bash train/run.sh
 在 vLLM 档位显存不足时先降低并发，用下面的命令重试。
 
 ```bash
-SEQS=2 GEN_BATCH=4 uv run --locked --extra gpu bash train/run.sh smoke
+SEQS=2 GEN_BATCH=4 uv run --locked --extra gpu bash train/run.sh smoke \
+  --engine vllm
 ```
 
 另开终端监控显存和 GPU 利用率。
@@ -281,14 +284,14 @@ nvidia-smi --query-gpu=timestamp,memory.used,utilization.gpu --format=csv -l 5
   vLLM 初始化提示 KV 缓存不足时，先降低并发，确认训练侧余量再微调 `VLLM_MEM`。
 - 若 50 步后完成率、工具调用率或奖励没有变化，先抽查回复与权重同步。
   若显存接近单卡容量、截断率超过 2%，或连续出现非有限 loss，先停查原因。
-- 对比最新几个 checkpoint 的 chart_val 结果，预先固定验证题和评分器。默认只保留最近四个目录，有价值的较早节点另行备份。
+- 对比最新几个 checkpoint 的 chart_val 结果，预先固定验证题和评分器。默认只保留最近 12 个目录，有价值的较早节点另行备份。
   没有表格独立验证集，不用 table_test 选模型。
 
 ### D. 评估与交付
 
 适配器评估默认读取 checkpoint 上一级的 `profile.json`。
 基座没有这个文件，默认使用 1152。比较时为所有命令指定一致的
-`--image-tokens` 或提前导出 `IMAGE_MAX_TOKEN_NUM`，例如 40GB 档使用 768。
+`--image-tokens` 或提前导出 `IMAGE_MAX_TOKEN_NUM`，默认 48 GB 档使用 896。
 
 ```bash
 ADAPTER=/实际路径/checkpoint-625
@@ -322,7 +325,7 @@ python train/compare.py \
   outputs/table_test_base_tools.jsonl outputs/table_test_rl_tools.jsonl
 ```
 
-[ref-1]: https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct/tree/0c351dd01ed87e9c1b53cbc748cba10e6187ff3b
+[ref-1]: https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct
 [ref-2]: https://github.com/VTool-R1/VTool-R1
 [ref-3]: https://github.com/VTool-R1/training-v2
 [ref-4]: https://huggingface.co/datasets/ReFocus/ReFocus_Data

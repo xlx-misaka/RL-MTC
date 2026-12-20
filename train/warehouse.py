@@ -23,7 +23,15 @@ def quantity(value):
 
 def totals(document):
     grouped = defaultdict(list)
+    seen_rows = set()
     for item in document["items"]:
+        index = item.get("row_index")
+        if "row_index" in item:
+            if type(index) is not int or index < 1 or index in seen_rows:
+                raise ValueError(
+                    "Duplicate or invalid row_index requires manual review"
+                )
+            seen_rows.add(index)
         if not item.get("sku_code"):
             raise ValueError("Unknown SKU requires manual review")
         key = (item["sku_code"], item.get("spec"))

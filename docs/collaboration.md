@@ -8,40 +8,39 @@
 
 ### 准备与训练
 
-先按 [README](../README.md) 准备数据、GPU 环境和 8B 权重。
+先按 [README](../README.md) 准备数据和 GPU 环境。
 `train/model.py` 只下载 8B，`tests.check_weights --model` 可检查两个尺寸。
-另用项目环境里的 Hugging Face CLI
-获取 4B，并记录下载使用的 revision，复现实验时通过 `--revision` 固定。
+4B 下载器首次解析并记录版本，之后自动复用。可通过 `--revision` 指定首次下载的版本。
 
 ```bash
-uv run --locked --extra gpu hf download Qwen/Qwen3-VL-4B-Instruct \
-  --local-dir models/Qwen3-VL-4B-Instruct
+uv run --locked --extra gpu python train/download_4b.py
 ```
 
-以下示例使用两张 A100 40GB。每条命令单独指定模型，避免影响后续的 8B 实验。
+以下示例使用单张 RTX 6000 Ada 48 GB。训练机只加载 4B。
 预览不需要权重或 GPU。先检查 4 步生成记录和工具返回图，再开始正式训练。
 
 ```bash
 planner=models/Qwen3-VL-4B-Instruct
-opts=(--gpus 0,1 --strategy grpo)
+opts=(--gpus 0 --strategy grpo)
 MODEL="$planner" uv run --no-project --python 3.11 bash train/run.sh smoke \
-  "${opts[@]}" --memory 40 --dry-run
+  "${opts[@]}" --memory 48 --dry-run
 MODEL="$planner" uv run --locked --extra gpu bash train/run.sh smoke "${opts[@]}"
 MODEL="$planner" uv run --locked --extra gpu bash train/run.sh full "${opts[@]}"
 ```
 
 4B 输出目录包含模型名。独立评测 4B 时，给 `train/eval.py` 同时传入
-`--model "$planner"` 和该模型训练出的 `--adapter`。4B 与 8B 的适配器不可互换。
+`--model "$planner"` 和该模型训练出的 `--adapter`。8B 保持冻结。
 
 ### 三组配对评测
 
+按 [README 的协同评测步骤](../README.md#协同评测)准备 8B。
 在单卡上依次加载 4B 基座、4B 加载适配器后的版本和同一个 8B 读数器。
 省略 `--adapter` 可在训练前只跑前两组。首次指定新输出目录。
 
 ```bash
 ADAPTER=/实际路径/4B实验/checkpoint-625
 uv run --locked --extra gpu python train/eval_collab.py \
-  --adapter "$ADAPTER" --split chart_val --limit 64 --image-tokens 768 \
+  --adapter "$ADAPTER" --split chart_val --limit 64 --image-tokens 896 \
   --batch-size 4 --system "" --out outputs/collab/val64
 ```
 
@@ -102,7 +101,7 @@ Question: {question}
 
 1. **8B 初读**。对出库单和实收明细分别使用 `extract`，保留逐行记录和单号前导零。
 2. **规则比对**。对每张单调用 `totals(document)`，按 SKU 与规格分组。
-   数量缺失、有疑点或无效时该组合计为空。缺 SKU 需人工复核。
+   数量缺失、有疑点或无效时该组合计为空。缺 SKU、重复或无效行号需人工复核。不同真实行号仍会累加。
    业务端需另行比对两侧单号、缺行、多行和数量。
 3. **4B 取证**。用 `plan` 提供异常类型、目标和候选区域。
    将可信标注和动作传给 `crop_evidence`，支持 `crop_sku_rows`、`zoom_qty_cell`、

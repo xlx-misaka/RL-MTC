@@ -14,6 +14,7 @@ from PIL import Image
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from train import PLANNER, READER
 from train.compare import compare
 from train.eval import _print_summary, load_generator, user
 from train.eval_state import completed, prepare
@@ -119,7 +120,9 @@ def evaluate(a, loader=load_generator):
         reader = _load(a.reader, None)
         with ExitStack() as stack:
             files = {
-                k: stack.enter_context((a.out / f"{k}.jsonl").open("a", encoding="utf-8"))
+                k: stack.enter_context(
+                    (a.out / f"{k}.jsonl").open("a", encoding="utf-8")
+                )
                 for k in results
             }
             for chunk_start in range(start, len(rows), batch_size):
@@ -263,8 +266,8 @@ def evaluate(a, loader=load_generator):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--planner", default="models/Qwen3-VL-4B-Instruct")
-    cli.add_argument("--reader", default="models/Qwen3-VL-8B-Instruct")
+    cli.add_argument("--planner", default=PLANNER)
+    cli.add_argument("--reader", default=READER)
     cli.add_argument(
         "--adapter", help="4B checkpoint; omit for the two baseline groups"
     )

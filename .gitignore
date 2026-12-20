@@ -5,3 +5,8 @@ models/
 outputs/
 /dist/
 /wandb/
+
+.env
+.env.*
+.aws/
+.modal.toml

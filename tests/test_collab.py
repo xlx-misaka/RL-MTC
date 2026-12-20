@@ -139,6 +139,14 @@ class Collaboration(TestCase):
                     ValueError, crop_evidence, left, right, "A", call, candidates
                 )
 
+    def test_duplicate_lines(self):
+        row = {"sku_code": "A", "spec": "M", "row_index": 1, "qty": 2}
+        with self.assertRaisesRegex(ValueError, "manual review"):
+            totals({"items": [row, row]})
+        self.assertEqual(
+            totals({"items": [row, {**row, "row_index": 2}]})[("A", "M")], 4
+        )
+
     def test_blind(self):
         first = {
             "target": "A",
@@ -208,7 +216,9 @@ class Collaboration(TestCase):
                     "metadata": {
                         "type": "table",
                         "columns_bbox": {},
-                        "row_starters": [["Row", {"x1": 1, "y1": 1, "x2": 10, "y2": 10}]],
+                        "row_starters": [
+                            ["Row", {"x1": 1, "y1": 1, "x2": 10, "y2": 10}]
+                        ],
                     },
                 }
                 for i in range(3)

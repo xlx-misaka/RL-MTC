@@ -1,108 +1,103 @@
 # Modal 无服务器 GPU 运行指南
 
-`modal_app.py` 把本项目的 **数据准备 / 模型下载** 放在廉价 CPU 容器里执行，并将 `data/`、`models/`、`outputs/` 持久化到 Modal Volume（默认名 `rlmtc-state`，1 TiB/月免费额度），只有真正预检、训练和评测时才按秒计费拉起 GPU。
+在项目根目录通过 Bash 执行。数据、模型和结果存放在 `rlmtc-state` 卷的 `/vol` 下。
+数据准备和下载使用 CPU，预检、训练和评测会申请 GPU。请按实际用时和账户价格估算费用。
 
-## 0. 准备工作
-
-本项目统一由 `uv` 管理（Windows 和 Linux 均可直接锁定安装 `modal` CLI）：
+## 安装和上传范围
 
 ```bash
 uv sync --locked --extra modal
 uv run --locked --extra modal modal setup
 ```
 
-以下所有 `modal run ...` / `modal volume ...` 命令均建议加上 `uv run --locked --extra modal` 前缀（或在已激活 `.venv` 后直接运行）。
-
-> 可选：如需在线同步 W&B，提前创建一个名为 `wandb-secret` 的 Secret（包含 `WANDB_API_KEY`），并在 `--task train` 命令里加上 `--wandb-secret wandb-secret --wandb-mode online`。
-
----
-
-## 1. 纯 CPU 准备数据与模型（花费极低）
+已有本地 CPU 环境时，建议同时指定 `--extra cpu --extra modal`。
+以下命令用 Bash 数组复用前缀，换终端后重新定义。
 
 ```bash
-# 下载 VTool-R1 / ReFocus 原始数据并构建 pilot_5000（默认 --table-repeat 3）
-uv run --locked --extra modal modal run modal_app.py --task prep
-
-# 下载 4B 基座（训练用）和 8B 基座（协同评测用）
-uv run --locked --extra modal modal run modal_app.py --task download --models 4b,8b --workers 8
+cli=(uv run --locked --extra modal modal)
+job=("${cli[@]}" run modal_app.py)
 ```
 
-- `4b` 会记录解析到的 Hugging Face commit SHA 到 `models/Qwen3-VL-4B-Instruct/.modal_revision.txt`。
-- `8b` 直接复用仓库的 `train/model.py` 按锁定 manifest 和哈希校验下载。
-- Modal 的 CPU/GPU 镜像均直接由 `uv_sync(frozen=True)` 从 `pyproject.toml` 和 `uv.lock` 构建（CPU 镜像使用 `hub` extra，GPU 镜像使用 `gpu` extra）。
+上传清单在 [prep/sources.py](../prep/sources.py)，仅包含指定代码、配置和依赖文件。
+本地模型、数据目录、日志、密钥和未列出的文件不会通过目录挂载上传。
+在线日志需在 Modal 创建含 `WANDB_API_KEY` 的 Secret，并为训练加上
+`--wandb-secret wandb-secret`。默认 `--wandb-mode auto`，传入 Secret 时在线同步，省略时离线记录。
+可显式使用 `--wandb-mode offline` 或 `disabled`。指定 `online` 却未提供 Secret 时会在申请 GPU 前报错。
+W&B 项目名用 `--wandb-project` 设置，实验名用 `--wandb-name` 设置。
 
----
-
-## 2. GPU 预检与 4 步 `smoke`（建议先用 L40S 48GB）
+## 准备数据和模型
 
 ```bash
-# 校验配置矩阵、监控回调、4B 权重、数据框和真实 ms-swift 多轮调度
-uv run --locked --extra modal modal run modal_app.py --task preflight --gpu L40S --model 4b
-
-# 4 步冒烟训练（4B + L40S 48GB 推荐显式开 --engine vllm，如需高分辨率加 --image-tokens 1152）
-uv run --locked --extra modal modal run modal_app.py --task train --gpu L40S --model 4b \
-  --stage smoke --strategy grpo --engine vllm --image-tokens 1152
+"${job[@]}" --task prep --table-repeat 3
+"${job[@]}" --task download --models 4b --workers 8
 ```
 
-- 如需改用更大显存卡，只需把 `--gpu L40S` 换成 `--gpu A100-80GB` 或 `--gpu H100`（80GB/96GB 档默认即启用 `vllm` 与 `1152`）。
-- 若 48GB 上 `smoke` 显存偏紧，可加 `--seqs 2` 或把 `--image-tokens` 降为 `896`。
+4B 先解析 commit，再按该版本下载。可在首次下载时加 `--revision-4b` 指定版本。
+再次运行复用模型目录的 `.modal_revision.txt`。训练阶段只需要 4B。
+构建参数和训练包可能不同，见 [数据说明](data.md)。
 
----
+## 预检和训练
 
-## 3. 测速（`pilot`）与正式训练（`full`）
+以下为单张 L40S 训练 4B 的示例。先检查 smoke 是否成功，再按预算决定后续阶段。
+显存不足时降低图像上限和并发，或者切回 Transformers 并去掉 vLLM 专用选项。
 
 ```bash
-# 50 步测速，用第 6–50 步平均秒数 × 625 精确估算总费用
-uv run --locked --extra modal modal run modal_app.py --task train --gpu L40S --model 4b \
-  --stage pilot --strategy grpo --engine vllm --image-tokens 1152
-
-# 正式训练（默认 625 步，每 50 步存 checkpoint，且每 10 分钟自动 commit Volume）
-uv run --locked --extra modal modal run modal_app.py --task train --gpu L40S --model 4b \
-  --stage full --strategy grpo --engine vllm --image-tokens 1152
+"${job[@]}" --task preflight --gpu L40S --model 4b
+opts=(--wandb-secret wandb-secret --gpu L40S --model 4b
+      --strategy grpo --engine vllm --image-tokens 1152)
+"${job[@]}" --task train --stage smoke "${opts[@]}"
+"${job[@]}" --task train --stage pilot "${opts[@]}"
+"${job[@]}" --task train --stage full "${opts[@]}"
 ```
 
-**断点续训**（保持原 GPU 档位、策略、引擎不变）：
+将 `--gpu L40S` 换为 `--gpu A100:2` 可申请双卡，程序按实际可见卡数启动 DDP。
+`--memory` 指定每卡训练档位（40、48、80、96），省略时自动检测。它不会改变申请的 GPU 型号。
+策略与[自租 GPU](../README.md#选卡与策略)一致。切换引擎时注意移除仅适用于 vLLM 的 `--seqs` 和 `--vllm-mem`。
+
+## 找到实际运行目录和断点
+
+训练输出中 `[READY]` 指向运行目录，`[SAVE]` 给出检查点路径。
+ms-swift 会在配置目录下再创建带版本和时间戳的子目录。
+若日志显示 `/app/outputs/...`，在卷中对应 `/vol/outputs/...`。
+下例的版本目录和步数均需替换成实际值。
 
 ```bash
-uv run --locked --extra modal modal run modal_app.py --task train --gpu L40S --model 4b \
-  --stage full --strategy grpo --engine vllm --image-tokens 1152 \
-  --resume /vol/outputs/full/Qwen3-VL-4B-Instruct-grpo-1x48-vllm/checkpoint-50
+base=outputs/full/Qwen3-VL-4B-Instruct-grpo-1x48-vllm
+"${cli[@]}" volume ls rlmtc-state "$base"
+run="/vol/$base/实际版本目录"
+"${cli[@]}" volume ls rlmtc-state "${run#/vol/}"
+"${job[@]}" --task train --stage full "${opts[@]}" \
+  --resume "$run/checkpoint-50"
 ```
 
-> 预算提示：按每月 \$30 免费额度，4B + `--strategy grpo`（625 步）在 `L40S` 上跑完一轮训练加批量协同评测通常可以控制在免费额度内；如果改用 `--strategy grpo8`，建议先关注 300–400 步验证集收益。
+旧版实验缺少完整参数时，核实来源后可显式加 `--allow-legacy-resume`。
+参数存在明确冲突时仍会停止。续训后查看新一轮的实际运行目录。
 
----
-
-## 4. 批量评估与 4B+8B 协同评测
+## 验证选点与协同评估
 
 ```bash
-# 先跑 64 题验证集摸底（不传 --adapter 只测 8B 直答 vs 4B 基座+8B）
-uv run --locked --extra modal modal run modal_app.py --task collab --gpu L40S \
-  --split chart_val --limit 64 --batch-size 4 --out outputs/collab/val64_base
-
-# 带上 4B 训练好的适配器跑完整三组配对评测（支持 --resume-eval 断点续评）
-ADAPTER=/vol/outputs/full/Qwen3-VL-4B-Instruct-grpo-1x48-vllm/checkpoint-625
-uv run --locked --extra modal modal run modal_app.py --task collab --gpu L40S \
-  --adapter "$ADAPTER" --split chart_test --batch-size 4 --out outputs/collab/chart_test
-uv run --locked --extra modal modal run modal_app.py --task collab --gpu L40S \
-  --adapter "$ADAPTER" --split table_test --batch-size 4 --out outputs/collab/table_test
-
-# 单模型评估示例
-uv run --locked --extra modal modal run modal_app.py --task eval --gpu L40S \
-  --model 4b --adapter "$ADAPTER" --split chart_val --batch-size 4 \
-  --out outputs/eval/4b_rl_chart_val.jsonl
+"${job[@]}" --task validate --model 4b --run-dir "$run" \
+  --interval 100 --limit 64 --batch-size 2
+# 协同评测前再下载冻结的 8B
+"${job[@]}" --task download --models 8b --workers 8
+# 换成验证命令输出的实际最佳路径
+adapter="$run/checkpoint-625"
+for split in chart_val chart_test table_test; do
+  "${job[@]}" --task collab --adapter "$adapter" --split "$split" \
+    --batch-size 4 --out "outputs/collab/$split"
+done
+"${job[@]}" --task eval --model 4b --adapter "$adapter" --split chart_val \
+  --batch-size 4 --out outputs/eval/4b_rl_chart_val.jsonl
 ```
 
----
+`validate` 默认检查 64 题，完整验证用 `--limit 813`。仅在验证集上选点。
+`eval` 和 `collab` 中断时保留参数及输出路径，加 `--resume-eval`。
+正式评估应固定图像上限，比较结果时使用同一版本的验证或测试数据。
 
-## 5. 查看与拉回结果到本地
+## 下载结果
 
 ```bash
-# 查看 Volume 中的输出目录
-uv run --locked --extra modal modal volume ls rlmtc-state outputs
-uv run --locked --extra modal modal volume ls rlmtc-state outputs/collab
-
-# 将评测汇总与 checkpoint 下载到本地
-uv run --locked --extra modal modal volume get rlmtc-state outputs/collab ./outputs/collab
-uv run --locked --extra modal modal volume get rlmtc-state outputs/full ./outputs/full
+"${cli[@]}" volume ls rlmtc-state outputs
+"${cli[@]}" volume get rlmtc-state outputs/collab ./outputs/collab
+"${cli[@]}" volume get rlmtc-state outputs/full ./outputs/full
 ```

@@ -57,6 +57,7 @@ class TrainingMonitor(TrainerCallback):
         self.output = Path(args.output_dir)
         self.output.mkdir(parents=True, exist_ok=True)
         profile = json.loads(os.getenv("RLMTC_PROFILE", "{}"))
+        profile["platform"] = "modal" if os.getenv("MODAL_TASK_ID") else "local"
         (self.output / "profile.json").write_text(
             json.dumps(profile, indent=2) + "\n", encoding="utf-8"
         )
@@ -111,6 +112,7 @@ class TrainingMonitor(TrainerCallback):
                 ),
             )
             self.run.define_metric("train/*", step_metric="global_step")
+            self.run.define_metric("tool/*", step_metric="global_step")
             self.summary["run_id"] = self.run.id
             if self.run.offline:
                 emit("W&B", f"offline | wandb sync {Path(self.run.dir).parent}")
@@ -122,9 +124,15 @@ class TrainingMonitor(TrainerCallback):
         self.start_time = time.time()
 
     def on_log(self, args, state, control, logs=None, **kwargs):
-        if not state.is_world_process_zero or not logs:
+        if not logs:
             return
         row = dict(logs)
+        # Reduce once per log across workers, before rank-zero-only I/O.
+        for fn in getattr(self.trainer, "reward_funcs", []):
+            if hasattr(fn, "pop_tool_metrics"):
+                row.update(fn.pop_tool_metrics(self.trainer.accelerator))
+        if not state.is_world_process_zero:
+            return
         # Exactly one extra turn per successful edit in refocus_one_edit.
         if row.get("num_turns") is not None:
             row["tool_rate"] = row["num_turns"] - 1
@@ -140,7 +148,11 @@ class TrainingMonitor(TrainerCallback):
             self.run.log(
                 {
                     "global_step": state.global_step,
-                    **{f"train/{k}": v for k, v in metrics.items()},
+                    **{
+                        k if k.startswith("tool/") else f"train/{k}": v
+                        for k, v in metrics.items()
+                        if k not in invalid
+                    },
                 }
             )
         if "train_runtime" not in row:
@@ -155,6 +167,7 @@ class TrainingMonitor(TrainerCallback):
             return
         path = self.output / "summary.json"
         self.summary["global_step"] = state.global_step
+        emit("FINAL", format_step(state.global_step, state.max_steps, self.summary))
         path.write_text(json.dumps(self.summary, indent=2) + "\n", encoding="utf-8")
         if self.run is not None:
             self.run.summary.update(self.summary)

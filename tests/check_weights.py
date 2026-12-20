@@ -9,10 +9,10 @@ from accelerate import init_empty_weights
 from safetensors import safe_open
 from transformers import AutoConfig, Qwen3VLForConditionalGeneration
 
+from train import PLANNER
+
 cli = argparse.ArgumentParser(description=__doc__)
-cli.add_argument(
-    "--model", type=Path, default=os.getenv("MODEL", "models/Qwen3-VL-8B-Instruct")
-)
+cli.add_argument("--model", type=Path, default=os.getenv("MODEL", PLANNER))
 p = cli.parse_args().model
 cfg = AutoConfig.from_pretrained(p, local_files_only=True)
 with init_empty_weights():

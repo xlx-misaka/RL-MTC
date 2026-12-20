@@ -7,6 +7,9 @@ import os
 import shlex
 from pathlib import Path
 
+from train import PLANNER, check_planner_path
+from train.checkpoint import model_identity, record_settings, validate_resume
+
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = json.loads((ROOT / "train/profiles.json").read_text(encoding="utf-8"))
 
@@ -77,9 +80,18 @@ def plan(stage, strategy, tier, count, engine, env):
             "IMAGE_MAX_TOKEN_NUM must be in 1..1152 for the two-image preset"
         )
     name = f"{strategy}-{count}x{tier}-{backend}"
-    model = Path(env.get("MODEL", ROOT / "models/Qwen3-VL-8B-Instruct")).resolve()
-    if model.name != "Qwen3-VL-8B-Instruct":
-        name = f"{model.name}-{name}"
+    model = Path(env.get("MODEL", ROOT / PLANNER)).resolve()
+    check_planner_path(model)
+    config = model / "config.json"
+    if config.is_file():
+        # Also catch the 8B reader copied into a custom directory.
+        cfg = json.loads(config.read_bytes())
+        if (
+            cfg.get("model_type") == "qwen3_vl"
+            and cfg.get("text_config", {}).get("hidden_size") == 4096
+        ):
+            raise ValueError("8B is inference-only. Check the planner directory.")
+    name = f"{model.name}-{name}"
     args = dict(CONFIG["base"], **policy)
     args.update(
         model=model,
@@ -124,6 +136,7 @@ def plan(stage, strategy, tier, count, engine, env):
         "stage": stage,
         "split": split,
     }
+    record_settings(args, meta)
     return args, meta
 
 
@@ -132,19 +145,18 @@ def main():
     parser.add_argument("stage", nargs="?", default="smoke", choices=CONFIG["stages"])
     parser.add_argument(
         "--gpus",
-        default=os.getenv("CUDA_VISIBLE_DEVICES", "0"),
-        help="GPU IDs, e.g. 0,1",
+        default=os.getenv("CUDA_VISIBLE_DEVICES", "0").split(",")[0],
+        help="GPU IDs, e.g. 0,1 (default: first visible GPU)",
     )
     parser.add_argument(
         "--memory",
-        default="auto",
         choices=["auto", *CONFIG["hardware"]],
-        help="per GPU, GB",
+        help="per GPU, GB (default: up to 48 for one GPU, auto for multiple)",
     )
     parser.add_argument(
         "--model",
-        default=os.environ.get("MODEL", "models/Qwen3-VL-8B-Instruct"),
-        help="Local Qwen3-VL base directory (overrides MODEL)",
+        default=os.environ.get("MODEL", PLANNER),
+        help="Local Qwen3-VL-4B planner directory (overrides MODEL)",
     )
     parser.add_argument("--strategy", default="grpo", choices=CONFIG["strategies"])
     parser.add_argument(
@@ -153,17 +165,22 @@ def main():
     parser.add_argument(
         "--dry-run", action="store_true", help="preview without CUDA or training"
     )
+    parser.add_argument(
+        "--allow-legacy-resume",
+        action="store_true",
+        help="Allow missing legacy profile fields after manual verification",
+    )
     cli = parser.parse_args()
     try:
         ids = gpu_ids(cli.gpus)
         os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(ids)
-        tier = cli.memory
+        tier = cli.memory or ("48" if len(ids) == 1 else "auto")
         if cli.dry_run:
             if tier == "auto":
                 parser.error("Specify --memory for a hardware-free preview")
         else:
             available = tier_for(detect(ids))
-            if tier == "auto":
+            if tier == "auto" or (cli.memory is None and int(available) < int(tier)):
                 tier = available
             elif int(tier) > int(available):
                 parser.error(f"Smallest GPU only supports the {available} GB profile")
@@ -194,7 +211,6 @@ def main():
         IMAGE_MAX_TOKEN_NUM=str(meta["image_tokens"]),
         RLMTC_STAGE=cli.stage,
         RLMTC_MODEL=args["model"].name,
-        RLMTC_PROFILE=json.dumps(meta),
         RLMTC_RANK=str(args["lora_rank"]),
         RLMTC_ALPHA=str(args["lora_alpha"]),
     )
@@ -242,20 +258,16 @@ def main():
         parser.error(
             f"Missing model index or shards in {model}. See README for model setup."
         )
+    print("[CHECK] Verifying base model identity", flush=True)
+    meta["base_model"] = model_identity(model)
+    os.environ["RLMTC_PROFILE"] = json.dumps(meta)
     if "resume_from_checkpoint" in args:
-        checkpoint = args["resume_from_checkpoint"]
-        if not (checkpoint / "trainer_state.json").is_file():
-            parser.error("RESUME must point to a Swift training checkpoint")
-        old = checkpoint.parent / "profile.json"
-        if old.exists():
-            saved = json.loads(old.read_text(encoding="utf-8"))
-            changed = [key for key in meta if key in saved and saved[key] != meta[key]]
-            if changed:
-                parser.error(f"Resume mismatch: {', '.join(changed)}")
-            if "data_sha256" not in saved:
-                print("[WARN ] Legacy checkpoint without data fingerprint")
-        else:
-            print("[WARN ] Missing profile.json, cannot verify resume settings")
+        try:
+            validate_resume(
+                args["resume_from_checkpoint"], meta, cli.allow_legacy_resume
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
     from train.vtool import convert
 
     dest = args["dataset"]

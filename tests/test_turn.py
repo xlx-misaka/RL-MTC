@@ -16,6 +16,7 @@ from swift.rl_core.data import OnPolicySample
 from swift.rollout import run_multi_turn
 from transformers import AutoProcessor
 
+from train import PLANNER
 from train.refocus_plugin import ReFocusReward, ReFocusTurn
 from train.vtool import prompt, regions
 
@@ -23,7 +24,7 @@ from train.vtool import prompt, regions
 def main():
     data = Path("data/vtool")
     processor = AutoProcessor.from_pretrained(
-        os.getenv("MODEL", "models/Qwen3-VL-8B-Instruct"), local_files_only=True
+        os.getenv("MODEL", PLANNER), local_files_only=True
     )
     tok = processor.tokenizer
     scheduler = ReFocusTurn(max_turns=2, tokenizer=tok)
@@ -75,10 +76,18 @@ def main():
         assert len(s.images) == len(s.response_token_ids) == n
         assert s.rollout_infos["num_turns"] == n
         assert len(s.messages) == n * 2
-    scores = ReFocusReward()(
-        [s.messages[-1]["content"] for s in samples], [row["solution"]] * 2
+    from accelerate import Accelerator
+
+    scorer = ReFocusReward()
+    scores = scorer(
+        [s.messages[-1]["content"] for s in samples],
+        [row["solution"]] * 2,
+        rollout_infos=[s.rollout_infos for s in samples],
     )
     assert scores == [1, 1]
+    metrics = scorer.pop_tool_metrics(Accelerator(cpu=True))
+    assert metrics["tool/box_rate"] == 0.5
+    assert metrics["tool/direct_accuracy"] == metrics["tool/edited_accuracy"] == 1
     print("ms-swift scripted direct and 2-turn rollout OK")
 
 

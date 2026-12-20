@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 from PIL import Image
@@ -88,13 +89,67 @@ class ReFocusTurn(MultiTurnScheduler):
 
 
 class ReFocusReward(ORM):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.tool_counts = Counter()
+
+    def pop_tool_metrics(self, accelerator):
+        import torch
+
+        keys = (
+            "box",
+            "highlight",
+            "keep",
+            "invalid",
+            "direct",
+            "edited_hits",
+            "direct_hits",
+        )
+        counts = torch.tensor(
+            [self.tool_counts[k] for k in keys], device=accelerator.device
+        )
+        data = dict(
+            zip(keys, accelerator.reduce(counts, reduction="sum").tolist(), strict=True)
+        )
+        self.tool_counts.clear()
+        edited = sum(data[k] for k in ("box", "highlight", "keep"))
+        attempts = edited + data["invalid"]
+        total = attempts + data["direct"]
+        if not total:
+            return {}
+        metrics = {
+            f"tool/{k}_rate": data[k] / total
+            for k in ("box", "highlight", "keep", "invalid")
+        }
+        if attempts:
+            metrics["tool/valid_rate"] = edited / attempts
+        if edited:
+            metrics["tool/edited_accuracy"] = data["edited_hits"] / edited
+        if data["direct"]:
+            metrics["tool/direct_accuracy"] = data["direct_hits"] / data["direct"]
+        return metrics
+
     def __call__(self, completions=None, solution=None, **kwargs):
         if completions is None or solution is None:
             raise ValueError("Both completions and solution are required for scoring")
-        return [
+        scores = [
             reward(_extract_text(text), gt)
             for text, gt in zip(completions, solution, strict=True)
         ]
+
+        infos = kwargs.get("rollout_infos")
+        if infos is not None:
+            for info, text, score in zip(infos, completions, scores, strict=True):
+                action = (info or {}).get("action")
+                if action in ("box", "highlight", "keep"):
+                    self.tool_counts[action] += 1
+                    self.tool_counts["edited_hits"] += int(score)
+                elif '"tool"' in _extract_text(text):
+                    self.tool_counts["invalid"] += 1
+                else:
+                    self.tool_counts["direct"] += 1
+                    self.tool_counts["direct_hits"] += int(score)
+        return scores
 
 
 multi_turns["refocus_one_edit"] = ReFocusTurn

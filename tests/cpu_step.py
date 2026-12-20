@@ -11,9 +11,10 @@ from peft import LoraConfig, get_peft_model
 from PIL import Image
 from transformers import AutoConfig, AutoProcessor, Qwen3VLForConditionalGeneration
 
+from train import PLANNER
 from train.vtool import apply_edit, edited_prompt, prompt, regions, reward
 
-base = os.getenv("MODEL", "models/Qwen3-VL-8B-Instruct")
+base = os.getenv("MODEL", PLANNER)
 
 
 def main():

@@ -60,6 +60,7 @@ def main():
                 "loss": 0.012,
                 "reward": 0.625,
                 "num_turns": 1.25,
+                "tool/box_rate": 0.25,
                 "kl": 0.004,
                 "learning_rate": 5e-6,
             },
@@ -72,6 +73,7 @@ def main():
         assert summary["reward"] == 0.625 and summary["global_step"] == 26
         history = next(output.rglob("*.wandb")).read_bytes()
         assert b"train/reward" in history and b"train/tool_rate" in history
+        assert b"tool/box_rate" in history
         print("Offline W&B history and summary OK")
 
 
