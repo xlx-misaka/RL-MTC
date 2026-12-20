@@ -16,6 +16,10 @@ def check(data, swift):
     assert reward("<answer>1,000</answer>", "1000.0") == 1
     assert reward("1%", "1") == reward("answer 2", "2") == 0
     assert reward('{"tool":"box","ids":["X1"]}', "1") == 0
+    assert reward("Step 1: check axis.\n<answer>5</answer>.", "5") == 1
+    assert reward("<answer>1,000, 2,000</answer>", "2000|||1000") == 1
+    assert reward("<answer>2012 and 2010</answer>", "2010|||2012") == 1
+    assert reward("<answer>2010</answer>", "2010|||2012") == 0
     splits = {}
     samples = {}
     for split, count in [
@@ -59,6 +63,14 @@ def check(data, swift):
         path = data / r["images"][0]
         assert parse('{"tool":"keep","ids":[]}', boxes) is None
         assert parse('{"tool":"invalid","ids":["X1"]}', boxes) is None
+        first_id = next(iter(boxes))
+        assert (
+            parse(
+                f'```json\n{{"tool":"box","ids":["{first_id}"]}}\n```',
+                boxes,
+            )
+            == {"tool": "box", "ids": [first_id]}
+        )
         for op in ("box", "highlight", "keep"):
             text = json.dumps({"tool": op, "ids": [next(iter(boxes))]})
             with Image.open(path) as im:

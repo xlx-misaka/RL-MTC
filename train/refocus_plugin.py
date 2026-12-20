@@ -10,8 +10,32 @@ from PIL import Image
 from swift.rewards import ORM, orms
 from swift.rollout import MultiTurnScheduler, multi_turns
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from vtool import ANSWER, apply_edit, parse, reward
+try:
+    from train.vtool import ANSWER, apply_edit, parse, reward
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from vtool import ANSWER, apply_edit, parse, reward
+
+
+def _extract_text(completion):
+    if isinstance(completion, str):
+        return completion
+    if isinstance(completion, list) and completion:
+        for msg in reversed(completion):
+            if isinstance(msg, dict) and msg.get("role", "assistant") == "assistant":
+                content = msg.get("content", "")
+                break
+        else:
+            last = completion[-1]
+            content = last.get("content", "") if isinstance(last, dict) else str(last)
+        if isinstance(content, list):
+            return "\n".join(
+                item.get("text", "")
+                for item in content
+                if isinstance(item, dict) and "text" in item
+            )
+        return str(content)
+    return "" if completion is None else str(completion)
 
 
 class ReFocusTurn(MultiTurnScheduler):
@@ -65,7 +89,8 @@ class ReFocusReward(ORM):
         if completions is None or solution is None:
             raise ValueError("Both completions and solution are required for scoring")
         return [
-            reward(text, gt) for text, gt in zip(completions, solution, strict=True)
+            reward(_extract_text(text), gt)
+            for text, gt in zip(completions, solution, strict=True)
         ]
 
 

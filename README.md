@@ -24,7 +24,7 @@
 
 上传 `dist/rlmtc-kit.tar` 至 /root/autodl-tmp。
 解压后把本地 models/Qwen3-VL-8B-Instruct 整个目录复制到 RL-MTC/models 下，或者用下载器取相同版本。
-套件不含权重和虚拟环境。以下命令要求 Linux x86_64、uv、curl、可运行 CUDA 12.8 PyTorch 的驱动。
+套件不含权重和虚拟环境。以下命令要求 Linux x86_64、uv、curl、可运行 CUDA 12.8 PyTorch 的驱动，以及支持硬件 BF16 的 Ampere+ 显卡（Turing 如 RTX 2080 Ti 不支持）。
 
 ```bash
 cd /root/autodl-tmp
@@ -50,10 +50,11 @@ uv run --locked --extra gpu bash train/run.sh full
 
 ## 本地检查
 
-在项目根目录运行以下命令。CPU 组与 GPU 组互斥，请在各自的机器上使用对应的 extra。已有项目目录无需再次解包数据。
+在项目根目录运行以下命令。`uv.lock` 仅锁定 Linux x86_64（Windows 本地请使用 WSL2/Linux，或直接运行 `python -m tests.test_vtool` 验证工具/评分逻辑）。CPU 组与 GPU 组互斥，请在各自的机器上使用对应的 extra。已有项目目录无需再次解包数据。
 
 ```bash
 uv sync --locked --extra cpu
+uv run --locked --extra cpu python -m tests.test_vtool
 uv run --locked --extra cpu python -m tests.check --swift
 uv run --locked --extra cpu python -m tests.test_turn
 uv run --locked --extra cpu python -m tests.cpu_step

@@ -25,7 +25,7 @@ with tarfile.open("dist/vtool_autodl.tar", "w") as tar:
     for n in eval_sets + ["pilot_5000", "smoke_32"]:
         tar.add(p / (n + ".jsonl"), n + ".jsonl")
     for path in paths:
-        tar.add(p / path, path)
+        tar.add(p / path, arcname=Path(path).as_posix())
     tar.add("docs/data.md", "README.md")
 with tarfile.open("dist/vtool_autodl.tar") as tar:
     assert set(paths) <= set(tar.getnames())

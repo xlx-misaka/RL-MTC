@@ -1,5 +1,6 @@
 """VTool only. Keep all chart rows, reproduce VTool's table key precedence & split."""
 
+import argparse
 import hashlib
 import io
 import json
@@ -10,8 +11,12 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
-from fetch import raw, sources, verify
 from PIL import Image
+
+try:
+    from prep.fetch import raw, sources, verify
+except ImportError:
+    from fetch import raw, sources, verify
 
 out = Path("data/vtool")
 out.mkdir(exist_ok=True, parents=True)
@@ -113,8 +118,14 @@ def tables():
                 m = {
                     "type": "table",
                     "figure_bbox": r["table_bbox"],
-                    "columns_bbox": dict(zip(r["column_headers"], r["columns_bbox"])),
-                    "row_starters": dict(zip(r["row_starters"], r["rows_bbox"])),
+                    "columns_bbox": [
+                        [str(label), box]
+                        for label, box in zip(r["column_headers"], r["columns_bbox"])
+                    ],
+                    "row_starters": [
+                        [str(label), box]
+                        for label, box in zip(r["row_starters"], r["rows_bbox"])
+                    ],
                 }
                 prompt = f"""<image># USER REQUEST #: {r["query"]}
 # USER Bounding Box Info: columns_bbox, where keys are column headers and values are column bounding boxes. rows_bbox, where keys row headers and values are row bounding boxes. The columns in the image are: {r["column_headers"]}. The rows in the image start with: {r["row_starters"]}.
@@ -159,7 +170,29 @@ def tables():
     return splits["train"]
 
 
+def _has_valid_box(meta):
+    if meta.get("type") == "table":
+        for field in ("columns_bbox", "row_starters"):
+            items = meta[field]
+            pairs = items.items() if isinstance(items, dict) else items
+            for _, box in pairs:
+                if box["x1"] < box["x2"] and box["y1"] < box["y2"]:
+                    return True
+        return False
+    for field in ("x_values_bbox", "y_values_bbox"):
+        boxes = meta[field]
+        for x1, y1, x2, y2 in zip(*(boxes[k] for k in ("x1", "y1", "x2", "y2"))):
+            if x1 < x2 and y1 < y2:
+                return True
+    return False
+
+
 if __name__ == "__main__":
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--table-repeat", type=int, default=3)
+    args = cli.parse_args()
+    if args.table_repeat < 1:
+        raise ValueError("--table-repeat must be >= 1")
     for path, x, _ in sources():
         verify(path, x)
     train = tables()
@@ -168,22 +201,30 @@ if __name__ == "__main__":
     chart = charts("train")
     test_table = [json.loads(l) for l in (out / "table_test.jsonl").open()]
     blocked = {r["images"][0] for r in val + test + test_table}
-    train = [
+    valid_tables = [
         r
         for r in train
-        if r["images"][0] not in blocked
-        and (r["metadata"]["columns_bbox"] or r["metadata"]["row_starters"])
+        if r["images"][0] not in blocked and _has_valid_box(r["metadata"])
     ]
-    random.Random(42).shuffle(chart)
-    for r in chart:
-        m = r["metadata"]
-        if not any(m[k]["x1"] for k in ["x_values_bbox", "y_values_bbox"]):
-            continue
-        if r["images"][0] not in blocked:
-            train.append(r)
-            blocked.add(r["images"][0])
-            if len(train) == 5000:
-                break
-    random.Random(42).shuffle(train)
-    write("pilot_5000", train)
-    write("smoke_32", train[:32])
+    pilot = []
+    for rep in range(args.table_repeat):
+        for r in valid_tables:
+            item = dict(r)
+            if rep > 0:
+                item["id"] = f"{r['id']}-r{rep}"
+            pilot.append(item)
+    if len(pilot) >= 5000:
+        pilot = pilot[:5000]
+    else:
+        random.Random(42).shuffle(chart)
+        for r in chart:
+            if not _has_valid_box(r["metadata"]):
+                continue
+            if r["images"][0] not in blocked:
+                pilot.append(r)
+                blocked.add(r["images"][0])
+                if len(pilot) == 5000:
+                    break
+    random.Random(42).shuffle(pilot)
+    write("pilot_5000", pilot)
+    write("smoke_32", pilot[:32])

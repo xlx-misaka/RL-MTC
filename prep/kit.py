@@ -18,10 +18,10 @@ for pattern in (
     files.extend(sorted(Path(".").glob(pattern)))
 with tarfile.open(kit, "w") as tar:
     for path in files:
-        tar.add(path, recursive=False)
-    tar.add(dist / "vtool_autodl.tar", "data/vtool_autodl.tar")
+        tar.add(path, arcname=path.as_posix(), recursive=False)
+    tar.add(dist / "vtool_autodl.tar", arcname="data/vtool_autodl.tar")
 with tarfile.open(kit) as tar:
-    assert tar.getnames() == [str(p) for p in files] + ["data/vtool_autodl.tar"]
+    assert tar.getnames() == [p.as_posix() for p in files] + ["data/vtool_autodl.tar"]
 with kit.open("rb") as f:
     checksum = hashlib.file_digest(f, "sha256").hexdigest()
 kit.with_suffix(".tar.sha256").write_text(f"{checksum}  {kit.name}\n")

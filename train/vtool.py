@@ -5,12 +5,13 @@ import json
 import math
 import re
 import unicodedata
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-ANSWER = "Return only the short answer in <answer>...</answer>, without explanations."
+ANSWER = "You may reason briefly, then give the final short answer in <answer>...</answer>."
 RULE = (
     "You may answer directly or make ONE visual edit to inspect the image. "
     'For an edit return ONLY a JSON object with keys "tool" and "ids". '
@@ -25,7 +26,9 @@ def regions(r):
     result = {}
     if m.get("type") == "table":
         for prefix, field in [("R", "row_starters"), ("C", "columns_bbox")]:
-            for i, (label, b) in enumerate(m[field].items(), 1):
+            items = m[field]
+            pairs = items.items() if isinstance(items, dict) else items
+            for i, (label, b) in enumerate(pairs, 1):
                 result[prefix + str(i)] = [
                     str(label),
                     [b[k] for k in ("x1", "y1", "x2", "y2")],
@@ -53,11 +56,7 @@ def prompt(r, tools=True):
     return "<image>" + rule + "\nQuestion: " + question
 
 
-def parse(text, boxes):
-    try:
-        a = json.loads(text.strip())
-    except (ValueError, RecursionError):
-        return None
+def _validate_call(a, boxes):
     if (
         not isinstance(a, dict)
         or set(a) != {"tool", "ids"}
@@ -74,22 +73,51 @@ def parse(text, boxes):
     return a
 
 
+def parse(text, boxes):
+    if not boxes or not text or "<answer" in text.lower():
+        return None
+    s = text.strip()
+    candidates = [s]
+    candidates.extend(
+        re.findall(r"```(?:json)?\s*(.*?)\s*```", s, re.DOTALL | re.IGNORECASE)
+    )
+    candidates.extend(re.findall(r"\{[^{}]*\}", s))
+    for cand in candidates:
+        try:
+            a = json.loads(cand.strip())
+        except (ValueError, RecursionError):
+            continue
+        valid = _validate_call(a, boxes)
+        if valid is not None:
+            return valid
+    return None
+
+
+def _clamp_box(im, coords):
+    x, y, r, b = coords
+    x, y = max(0, math.floor(x)), max(0, math.floor(y))
+    r, b = min(im.width, math.ceil(r)), min(im.height, math.ceil(b))
+    if x >= r or y >= b:
+        return None
+    return (x, y, r, b)
+
+
 def apply_edit(im, boxes, call):
     im = im.convert("RGB")
     rects = []
     for key in call["ids"]:
-        x, y, r, b = boxes[key][1]
-        x, y = max(0, math.floor(x)), max(0, math.floor(y))
-        r, b = min(im.width, math.ceil(r)), min(im.height, math.ceil(b))
-        if x >= r or y >= b:
+        rect = _clamp_box(im, boxes[key][1])
+        if rect is None:
             raise ValueError(f"bad region {key}")
-        rects.append((x, y, r, b))
+        rects.append(rect)
     if call["tool"] == "keep":
         mask = Image.new("L", im.size)
         d = ImageDraw.Draw(mask)
-        for k, (_, rect) in boxes.items():
+        for k, (_, raw_rect) in boxes.items():
             if k[0] == call["ids"][0][0]:
-                d.rectangle(rect, fill=255)
+                rect = _clamp_box(im, raw_rect)
+                if rect is not None:
+                    d.rectangle(rect, fill=255)
         for rect in rects:
             d.rectangle(rect, fill=0)
         im.paste("white", (0, 0, *im.size), mask)
@@ -104,13 +132,19 @@ def apply_edit(im, boxes, call):
 
 
 def answer(text):
-    s = text.strip()
-    if not s or s.startswith(("{", "[", "```")):
+    s = (text or "").strip()
+    if not s:
         return ""
-    m = re.fullmatch(r"<answer>([^<>]+)</answer>", s, re.DOTALL)
-    if m:
-        return m[1].strip()
-    return "" if "<answer" in s or "</answer" in s else s
+    matches = re.findall(
+        r"<answer>\s*([^<>]+?)\s*</answer>", s, re.DOTALL | re.IGNORECASE
+    )
+    if matches:
+        return matches[-1].strip()
+    if "<answer" in s.lower() or "</answer" in s.lower():
+        return ""
+    if s.startswith(("{", "[", "```")):
+        return ""
+    return s
 
 
 def normalized(s):
@@ -124,9 +158,52 @@ def normalized(s):
     return s
 
 
+def _split_multi(pred, target_n):
+    parts = [
+        p.strip()
+        for p in re.split(r"\s*\|\|\|\s*|\s*\|\s*|\s*;\s*|\n+", pred)
+        if p.strip()
+    ]
+    if len(parts) < target_n:
+        expanded = []
+        for p in parts:
+            expanded.extend(
+                x.strip()
+                for x in re.split(r",\s+(?:and\s+)?|\s+&\s+", p)
+                if x.strip()
+            )
+        parts = expanded
+    if len(parts) < target_n:
+        expanded = []
+        for p in parts:
+            expanded.extend(x.strip() for x in re.split(r"\s+and\s+", p) if x.strip())
+        parts = expanded
+    if len(parts) < target_n and not re.fullmatch(
+        r"[+-]?\d{1,3}(,\d{3})+(\.\d+)?%?", pred.strip()
+    ):
+        expanded = []
+        for p in parts:
+            expanded.extend(x.strip() for x in p.split(",") if x.strip())
+        parts = expanded
+    return parts
+
+
 def reward(text, gold):
     pred = answer(text)
-    return float(bool(pred) and normalized(pred) == normalized(gold))
+    if not pred:
+        return 0.0
+    gold_str = str(gold)
+    if "|||" in gold_str:
+        gold_parts = [normalized(p) for p in gold_str.split("|||") if p.strip()]
+        if len(gold_parts) > 1:
+            if normalized(pred) == normalized(gold_str):
+                return 1.0
+            parts = _split_multi(pred, len(gold_parts))
+            return float(
+                Counter(normalized(p) for p in parts if p.strip())
+                == Counter(gold_parts)
+            )
+    return float(normalized(pred) == normalized(gold_str))
 
 
 def convert(folder, split, dest):

@@ -16,11 +16,13 @@
 ## JSONL 使用
 
 从 data/vtool 或上传包解压目录解析 images 相对路径。chart_train/val/test 共 14344/813/826 题，
-table_train/test 共 709/304 题。完整划分有 4 张 Chart 图和 140 张 Table 图跨训练测试出现。
+table_train/test 共 709/304 题。新构建的表格元数据以列表 `[label, bbox]` 保存行列框，避免同名行列被字典覆盖（训练与评测仍兼容旧版字典）。
+完整划分有 4 张 Chart 图和 140 张 Table 图跨训练测试出现。
 不要把 pilot 或 smoke 再叠加进全量训练集。
 
 上传包包含 smoke_32、pilot_5000 和三份评估 JSONL 及其所需图片。smoke 是 pilot 的前 32 题。
-pilot 含 4650 条图表和 350 条表格，按图片文件 SHA-256 排除与三份评估集重合的图片，过滤无轴框或完全没有行列框的样本，保留同表不同题。
+构建时可用 `python prep/build.py --table-repeat 3`（默认 3）对有效非泄漏的表格训练题过采样，再用有效图表题补足至 5000 条（不修改原始 `table_train.jsonl`）；
+按图片文件 SHA-256 排除与三份评估集重合的图片，过滤无有效正面积框的样本，保留同表不同题。
 没有做视觉近重复检测。该抽样分数不等同论文复现实验。
 
 每题 images 为相对路径列表，messages 是图片占位符和原题，solution 为原答案字符串，metadata 为工具环境使用的框，

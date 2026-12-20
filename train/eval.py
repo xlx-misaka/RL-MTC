@@ -1,13 +1,53 @@
-"""Deterministic paired evaluation. Use fresh process per model/setting."""
+"""Deterministic paired evaluation with optional batching and resume."""
 
 import argparse
 import json
+import os
 import statistics
 import time
+from collections import defaultdict
 from pathlib import Path
 
 from PIL import Image
-from vtool import ANSWER, apply_edit, parse, prompt, regions, reward
+
+try:
+    from train.vtool import ANSWER, apply_edit, parse, prompt, regions, reward
+except ImportError:
+    from vtool import ANSWER, apply_edit, parse, prompt, regions, reward
+
+
+def _load_completed(path):
+    rows = []
+    done_ids = set()
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if row["id"] in done_ids:
+            raise ValueError(f"duplicate id in existing output: {row['id']}")
+        done_ids.add(row["id"])
+        rows.append(row)
+    return rows, done_ids
+
+
+def _print_summary(results):
+    if not results:
+        print({"n": 0})
+        return
+    summary = {
+        "n": len(results),
+        "accuracy": statistics.mean(r["correct"] for r in results),
+        "tool_rate": statistics.mean(bool(r["tool"]) for r in results),
+        "seconds": statistics.mean(r["seconds"] for r in results),
+    }
+    by_source = defaultdict(list)
+    for r in results:
+        by_source[r["source"]].append(r["correct"])
+    if len(by_source) > 1:
+        summary["per_source_accuracy"] = {
+            src: statistics.mean(vals) for src, vals in sorted(by_source.items())
+        }
+    print(summary)
 
 
 def main():
@@ -18,8 +58,44 @@ def main():
     cli.add_argument("--split", default="chart_val")
     cli.add_argument("--limit", type=int, default=0)
     cli.add_argument("--direct", action="store_true")
+    cli.add_argument(
+        "--image-max-tokens",
+        type=int,
+        default=int(os.environ.get("IMAGE_MAX_TOKEN_NUM", "1152")),
+    )
+    cli.add_argument("--max-new-tokens", type=int, default=512)
+    cli.add_argument("--batch-size", type=int, default=1)
+    cli.add_argument("--resume", action="store_true")
     cli.add_argument("--out", type=Path, required=True)
     a = cli.parse_args()
+
+    if a.batch_size < 1:
+        raise ValueError("--batch-size must be >= 1")
+    if a.image_max_tokens < 1:
+        raise ValueError("--image-max-tokens must be >= 1")
+    if a.max_new_tokens < 1:
+        raise ValueError("--max-new-tokens must be >= 1")
+
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    resuming = a.resume and a.out.exists()
+    if resuming:
+        results, done_ids = _load_completed(a.out)
+    else:
+        results, done_ids = [], set()
+
+    pending = []
+    with (a.data / (a.split + ".jsonl")).open() as src:
+        for i, line in enumerate(src):
+            if a.limit and i >= a.limit:
+                break
+            r = json.loads(line)
+            if r["id"] not in done_ids:
+                pending.append(r)
+
+    if not pending:
+        _print_summary(results)
+        return
+
     import torch
     from peft import PeftModel
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
@@ -31,18 +107,33 @@ def main():
         model = PeftModel.from_pretrained(model, a.adapter)
     model.eval()
     processor = AutoProcessor.from_pretrained(a.model)
-    processor.image_processor.size["longest_edge"] = 1152 * 32**2
+    processor.image_processor.size["longest_edge"] = a.image_max_tokens * 32**2
+    if a.batch_size > 1:
+        processor.tokenizer.padding_side = "left"
+        if processor.tokenizer.pad_token_id is None:
+            processor.tokenizer.pad_token_id = processor.tokenizer.eos_token_id
 
     @torch.inference_mode()
-    def generate(messages, images):
-        text = processor.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True
-        )
-        x = processor(text=[text], images=images, return_tensors="pt").to("cuda")
-        y = model.generate(**x, max_new_tokens=256, do_sample=False)
-        return processor.decode(
-            y[0, x.input_ids.shape[1] :], skip_special_tokens=True
-        ).strip()
+    def generate_batch(messages_list, images_list):
+        texts = [
+            processor.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True
+            )
+            for messages in messages_list
+        ]
+        images = images_list[0] if len(texts) == 1 else images_list
+        x = processor(
+            text=texts,
+            images=images,
+            return_tensors="pt",
+            padding=len(texts) > 1,
+        ).to("cuda")
+        y = model.generate(**x, max_new_tokens=a.max_new_tokens, do_sample=False)
+        prompt_len = x.input_ids.shape[1]
+        return [
+            processor.decode(seq[prompt_len:], skip_special_tokens=True).strip()
+            for seq in y
+        ]
 
     def user(text):
         return {
@@ -50,49 +141,76 @@ def main():
             "content": [{"type": "image"}, {"type": "text", "text": text}],
         }
 
-    results = []
-    a.out.parent.mkdir(parents=True, exist_ok=True)
-    with (a.data / (a.split + ".jsonl")).open() as src, a.out.open("x") as dest:
-        for i, line in enumerate(src):
-            if a.limit and i >= a.limit:
-                break
-            r = json.loads(line)
-            with Image.open(a.data / r["images"][0]) as image:
-                im = image.convert("RGB")
-            messages = [user(prompt(r, not a.direct).removeprefix("<image>"))]
-            start = time.perf_counter()
-            first = final = generate(messages, [im])
-            boxes = regions(r)
-            call = None if a.direct else parse(first, boxes)
-            if call:
-                messages.extend(
-                    [
-                        {"role": "assistant", "content": first},
-                        user("Edited view. " + ANSWER),
-                    ]
-                )
-                final = generate(messages, [im, apply_edit(im, boxes, call)])
-            row = {
-                "id": r["id"],
-                "image": r["images"][0],
-                "source": r["source"],
-                "first": first,
-                "final": final,
-                "tool": call,
-                "solution": r["solution"],
-                "correct": reward(final, r["solution"]),
-                "seconds": time.perf_counter() - start,
-            }
-            results.append(row)
-            print(json.dumps(row, ensure_ascii=False), file=dest, flush=True)
-    print(
-        {
-            "n": len(results),
-            "accuracy": statistics.mean(r["correct"] for r in results),
-            "tool_rate": statistics.mean(bool(r["tool"]) for r in results),
-            "seconds": statistics.mean(r["seconds"] for r in results),
-        }
-    )
+    mode = "a" if resuming else "x"
+    with a.out.open(mode) as dest:
+        for start_idx in range(0, len(pending), a.batch_size):
+            batch = pending[start_idx : start_idx + a.batch_size]
+            images = []
+            edited_images = []
+            try:
+                for r in batch:
+                    with Image.open(a.data / r["images"][0]) as image:
+                        images.append(image.convert("RGB"))
+                messages_list = [
+                    [user(prompt(r, not a.direct).removeprefix("<image>"))]
+                    for r in batch
+                ]
+                t0 = time.perf_counter()
+                firsts = generate_batch(messages_list, [[im] for im in images])
+                t1_per_item = (time.perf_counter() - t0) / len(batch)
+
+                finals = list(firsts)
+                calls = []
+                followup_indices = []
+                followup_messages = []
+                followup_images = []
+                for idx, (r, im, first) in enumerate(zip(batch, images, firsts)):
+                    boxes = regions(r)
+                    call = None if a.direct else parse(first, boxes)
+                    calls.append(call)
+                    if call is not None:
+                        edited = apply_edit(im, boxes, call)
+                        edited_images.append(edited)
+                        msgs = messages_list[idx] + [
+                            {"role": "assistant", "content": first},
+                            user("Edited view. " + ANSWER),
+                        ]
+                        followup_indices.append(idx)
+                        followup_messages.append(msgs)
+                        followup_images.append([im, edited])
+
+                t2_per_item = 0.0
+                if followup_indices:
+                    t2_start = time.perf_counter()
+                    followup_outputs = generate_batch(followup_messages, followup_images)
+                    t2_per_item = (time.perf_counter() - t2_start) / len(
+                        followup_indices
+                    )
+                    for idx, final in zip(followup_indices, followup_outputs):
+                        finals[idx] = final
+
+                for r, first, final, call in zip(batch, firsts, finals, calls):
+                    elapsed = t1_per_item + (t2_per_item if call is not None else 0.0)
+                    row = {
+                        "id": r["id"],
+                        "image": r["images"][0],
+                        "source": r["source"],
+                        "first": first,
+                        "final": final,
+                        "tool": call,
+                        "solution": r["solution"],
+                        "correct": reward(final, r["solution"]),
+                        "seconds": elapsed,
+                    }
+                    results.append(row)
+                    print(json.dumps(row, ensure_ascii=False), file=dest, flush=True)
+            finally:
+                for im in images:
+                    im.close()
+                for im in edited_images:
+                    im.close()
+
+    _print_summary(results)
 
 
 if __name__ == "__main__":
