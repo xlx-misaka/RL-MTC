@@ -1,4 +1,4 @@
-# RL-MTC｜单张 RTX PRO 6000 96GB 的 ReFocus 训练方案
+# RL-MTC｜单机单卡与多卡 ReFocus 训练方案
 
 目标是在 Qwen3-VL-8B-Instruct 上学习何时直接回答，何时对表格行列或柱状图做一次视觉编辑后再答。
 此次只用 VTool-R1 / ReFocus 数据，跳过 SFT。仓配双单核验、中文 SKU 读取、遮挡拒答的效果必须另行评测。
@@ -24,7 +24,7 @@
 
 ## 2. 租卡前与环境
 
-单卡 96GB PRO 6000。旧款 48GB 不按此预算。优先备好 100GB 以上空闲盘和充足主存。运行命令的工作目录为项目根。
+预算示例按单卡 96GB PRO 6000 计算。优先备好 100GB 以上空闲盘和充足主存。运行命令的工作目录为项目根。
 上传 dist/rlmtc-kit.tar 和 models/Qwen3-VL-8B-Instruct/ 到租用实例。若使用预打包的训练套件，按以下命令解开。
 磁盘已有 data/vtool 的本地项目无需解包数据。不要在已装好其他项目依赖的共享环境覆盖安装。
 
@@ -79,7 +79,56 @@ uv pip freeze > outputs/versions.txt
 目录脱机搬运后先确认模型文件夹层级和 data/vtool/images 都正确。下载器只用 Python 标准库和 curl。
 下载临时分段在 `models/.chunks-*`，校验成功后清理。上游文件哈希不匹配会停止。
 
-## 3. 固定实验设计
+## 3. 实验设计
+
+### 硬件和训练策略
+
+`train/run.sh` 调用 `train/launch.py`，配置由 `train/profiles.json` 管理。
+选用 1、2、4 或 8 张同机、原生支持 BF16 的 GPU。多卡使用 DDP，每卡一份训练模型。
+卡数增加时降低梯度累积步数，每次优化仍约 8 道题。两张 40GB 卡分别存放模型，不能按单张 80GB 配置。
+
+| 每卡标称显存 | 默认生成引擎 | 每图 token 上限 | 建议起点 |
+| --- | --- | --- | --- |
+| 40GB | Transformers | 768 | 双 A100 先试 economy |
+| 48GB | Transformers | 896 | 单 RTX 6000 Ada 先试 economy |
+| 80GB | vLLM colocate | 1152 | grpo |
+| 96GB | vLLM colocate | 1152 | grpo |
+
+按最小卡的总显存选择档位，允许标称值有 6% 偏差。未扣除其他进程占用。
+可用 `--memory 40` 手动选较低档位。40/48GB 档复用训练模型生成，避免常驻额外推理模型，
+速度需要实测。80/96GB 档可加 `--engine transformers` 降低占用。
+所有档位都是预设，未经 GPU 实测。先在目标卡跑 smoke，再用 pilot 估算费用。
+图表小字可能受降分辨率影响，记录并统一对照组的图像上限。
+
+| --strategy | 每题采样 | LoRA rank / alpha | 每次更新轨迹 | 目的 |
+| --- | --- | --- | --- | --- |
+| grpo | 4 | 32 / 64 | 32 | 标准基线，默认 |
+| economy | 2 | 16 / 32 | 16 | 减少采样，组内奖励相同的概率可能升高 |
+| dr_grpo | 4 | 32 / 64 | 32 | 按固定长度归一化损失，关闭奖励标准差缩放 |
+
+economy 同时改变采样数和 LoRA 容量，适合预算试跑。观察 `train/frac_reward_zero_std`，
+若大量组没有奖励差异，优先试标准策略。dr_grpo 适合比较长度偏差，未保证准确率提升。
+例如双卡标准策略每卡累积 16 步，economy 每卡累积 8 步。
+
+```bash
+# 本地预览，明确指定每卡显存。预览不检查 GPU、权重或数据。
+bash train/run.sh full --gpus 0,1 --memory 40 --strategy grpo --dry-run
+# 双卡，保持后续训练阶段的参数一致
+opts=(--gpus 0,1 --strategy economy)
+uv run --locked --extra gpu bash train/run.sh smoke "${opts[@]}"
+uv run --locked --extra gpu bash train/run.sh pilot "${opts[@]}"
+uv run --locked --extra gpu bash train/run.sh full "${opts[@]}"
+# 在单张大显存卡上试另一种损失
+uv run --locked --extra gpu bash train/run.sh smoke --gpus 0 --strategy dr_grpo
+```
+
+`--gpus` 覆盖 `CUDA_VISIBLE_DEVICES`，默认沿用该变量，未设置时选 0。
+使用单机启动入口即可，无需额外 torchrun。每个阶段按策略、卡数、档位和引擎分目录。
+主进程记录 W&B 和 `profile.json`。断点续训时保留原选项，使用 `RESUME` 指向 checkpoint 目录。
+`GEN_BATCH` 必须同时为每题采样数和全局微批量的倍数，且整除每次更新的轨迹数。
+`SEQS` 和 `VLLM_MEM` 只适用于 vLLM。
+
+### 单卡 96GB 默认实验
 
 | 选项 | 数值 |
 | --- | --- |
@@ -93,7 +142,8 @@ uv pip freeze > outputs/versions.txt
 | 规模 | 每次优化约 8 题，5000 题约 625 次更新、20000 条轨迹。以训练日志实际步数为准 |
 | 显存控制 | 梯度检查点、vLLM 比例 0.40。此比例仅影响推理引擎，训练进程仍占显存 |
 
-训练配置见 run.sh。多轮接口参照 [ms-swift Multi-turn Training][ref-6]。参考策略使用 LoRA 禁用时的基座，
+训练配置见 train/profiles.json。多轮接口参照 [ms-swift Multi-turn Training][ref-6]。
+参考策略使用 LoRA 禁用时的基座，
 训练时确认日志没有另起独立 Judge。确认可训练参数没有 visual 或 merger 权重。
 
 ### 奖励
@@ -115,6 +165,54 @@ uv run --locked --extra gpu python train/eval.py \
 uv run --locked --extra gpu python train/eval.py \
     --limit 64 --out outputs/tools64.jsonl
 ```
+
+### 训练监控
+
+训练机首次登录后即可使用下面的 smoke、pilot 和 full 命令。密钥只在登录提示中输入。
+设置过 `WANDB_API_KEY` 的机器可跳过登录。
+
+```bash
+uv run --locked --extra gpu wandb login
+export WANDB_PROJECT=RL-MTC
+```
+
+检测到环境变量中的密钥或默认 W&B 服务的 netrc 登录记录时启用在线同步，否则使用离线模式。
+可用 `WANDB_MODE=online` 显式要求联网，使用自建服务时建议显式指定。
+网络不可用时请提前设置 `WANDB_MODE=offline`，在线初始化失败会报错。
+用 `WANDB_MODE=disabled` 可只写本地日志。
+每次启动默认创建独立实验，可用 `WANDB_NAME` 命名。
+续训从检查点的全局步数继续，若要延续同一在线实验，请同时设置
+`WANDB_RUN_ID` 为原实验 ID 和 `WANDB_RESUME=must`。
+
+离线训练结束后，联网登录并按终端打印的实际目录补传。
+若已导出离线模式，补传前先取消。
+
+```bash
+unset WANDB_MODE
+uv run --locked --extra gpu wandb sync /实际路径/wandb/offline-run-xxx
+```
+
+默认保留框架警告和错误。排查模型加载或冻结范围时，先执行
+`export LOG_LEVEL=INFO VLLM_LOGGING_LEVEL=INFO`。
+每次更新打印一行。以下为模拟示例。
+
+```text
+[TRAIN] 26/50   52.0% | reward=0.625 | tools=25.0% | loss=0.0120 | kl=0.0040
+```
+
+| 指标 | 含义 |
+| --- | --- |
+| reward | 训练采样的平均奖励，测试集准确率需单独运行评估 |
+| tools | 当前最多两轮且只允许一次编辑，平均轮数减一即工具调用率 |
+| loss、kl、grad、lr | 损失、KL 散度、梯度范数、学习率 |
+| GiB、s/it、ETA | 峰值预留显存、本次启动以来平均每步耗时、预计剩余时间 |
+
+终端只展示当前步骤实际返回的字段。W&B 使用 `global_step` 为横轴，数值指标归入 `train/*`。
+`train/monitor.py` 通过自定义回调上报指标、实验配置和摘要。
+保留 `--report_to none` 以避免重复上报和自动上传问答表格。
+逐题生成结果、图片、权重和独立评估文件保留在本地。
+在 READY 显示的目录中，`logging.jsonl` 保存逐步日志，
+`summary.json` 保存正常结束时各指标的最近有效值及实验 ID（如有）。
 
 ### B. 先测 4 次更新
 
@@ -149,7 +247,7 @@ RESUME=/实际路径/checkpoint-50 uv run --locked --extra gpu bash train/run.sh
 60/120/180/240 秒每步分别约 87/174/261/348 元。还需计入环境、验证、预热、存盘、单独 pilot、重试及最终评估。
 若预算 300 元且预留其他工作 5 小时，完整训练要求 t 不超过约 178 秒。此处没有承诺单卡吞吐。
 
-显存不足时先降低并发，用下面的命令重试。
+在 vLLM 档位显存不足时先降低并发，用下面的命令重试。
 
 ```bash
 SEQS=2 GEN_BATCH=4 uv run --locked --extra gpu bash train/run.sh smoke
@@ -161,14 +259,18 @@ SEQS=2 GEN_BATCH=4 uv run --locked --extra gpu bash train/run.sh smoke
 nvidia-smi --query-gpu=timestamp,memory.used,utilization.gpu --format=csv -l 5
 ```
 
-- 若训练激活仍超限，将 `IMAGE_MAX_TOKEN_NUM` 降至 896，检查读数清晰度，并同步修改 `eval.py` 的上限。
+- 若训练激活仍超限，进一步降低 `IMAGE_MAX_TOKEN_NUM`，检查读数清晰度。
   vLLM 初始化提示 KV 缓存不足时，先降低并发，确认训练侧余量再微调 `VLLM_MEM`。
 - 若 50 步后完成率、工具调用率或奖励没有变化，先抽查回复与权重同步。
-  若显存超过 90GB、截断率超过 2%，或连续出现非有限 loss，先停查原因。
+  若显存接近单卡容量、截断率超过 2%，或连续出现非有限 loss，先停查原因。
 - 对比最新几个 checkpoint 的 chart_val 结果，预先固定验证题和评分器。默认只保留最近四个目录，有价值的较早节点另行备份。
   没有表格独立验证集，不用 table_test 选模型。
 
 ### D. 评估与交付
+
+适配器评估默认读取 checkpoint 上一级的 `profile.json`。
+基座没有这个文件，默认使用 1152。比较时为所有命令指定一致的
+`--image-tokens` 或提前导出 `IMAGE_MAX_TOKEN_NUM`，例如 40GB 档使用 768。
 
 ```bash
 ADAPTER=/实际路径/checkpoint-625

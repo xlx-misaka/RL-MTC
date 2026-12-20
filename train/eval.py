@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import statistics
 import time
 from pathlib import Path
@@ -18,6 +19,9 @@ def main():
     cli.add_argument("--split", default="chart_val")
     cli.add_argument("--limit", type=int, default=0)
     cli.add_argument("--direct", action="store_true")
+    cli.add_argument(
+        "--image-tokens", type=int, default=os.getenv("IMAGE_MAX_TOKEN_NUM")
+    )
     cli.add_argument("--out", type=Path, required=True)
     a = cli.parse_args()
     import torch
@@ -31,7 +35,11 @@ def main():
         model = PeftModel.from_pretrained(model, a.adapter)
     model.eval()
     processor = AutoProcessor.from_pretrained(a.model)
-    processor.image_processor.size["longest_edge"] = 1152 * 32**2
+    profile = Path(a.adapter).parent / "profile.json" if a.adapter else None
+    tokens = a.image_tokens
+    if tokens is None and profile and profile.exists():
+        tokens = json.loads(profile.read_text()).get("image_tokens")
+    processor.image_processor.size["longest_edge"] = (tokens or 1152) * 32**2
 
     @torch.inference_mode()
     def generate(messages, images):
