@@ -70,7 +70,10 @@ class TrainingMonitor(TrainerCallback):
         model = kwargs["model"]
         total = sum(p.numel() for p in model.parameters())
         trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
-        emit("MODEL", f"trainable={trainable:,} / {total:,} ({trainable / total:.3%})")
+        emit(
+            "MODEL",
+            f"trainable={trainable:,} / {total:,} ({trainable / total if total else 0.0:.3%})",
+        )
         if mode != "disabled":
             import swanlab
 
@@ -158,7 +161,7 @@ class TrainingMonitor(TrainerCallback):
         row = dict(logs)
         if not state.is_world_process_zero:
             return
-        for fn in getattr(self.trainer, "reward_funcs", []):
+        for fn in getattr(self.trainer, "reward_funcs", None) or ():
             if hasattr(fn, "pop_tool_metrics"):
                 groups = getattr(fn, "groups", [])
                 if groups:

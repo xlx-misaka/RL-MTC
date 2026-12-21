@@ -26,8 +26,8 @@ def check_demos(data):
     with TemporaryDirectory() as folder:
         dest = Path(folder)
         assert build(data, dest, smoke=True) == 32
-        manifest = (dest / "manifest.jsonl").read_text().splitlines()
-        examples = (dest / "sft.jsonl").read_text().splitlines()
+        manifest = (dest / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
+        examples = (dest / "sft.jsonl").read_text(encoding="utf-8").splitlines()
         assert len(manifest) == 32
         for record, example in zip(
             map(json.loads, manifest), map(json.loads, examples), strict=True
@@ -77,7 +77,7 @@ def check(data, swift):
         ("table_test", 304),
     ]:
         rows = [
-            json.loads(l) for l in (data / (split + ".jsonl")).read_text().splitlines()
+            json.loads(l) for l in (data / (split + ".jsonl")).read_text(encoding="utf-8").splitlines()
         ]
         assert len(rows) == count
         splits[split] = set()

@@ -86,13 +86,18 @@ def evaluate(a, loader=load_generator):
         return loader(model, adapter, a.image_tokens, a.max_new_tokens)
 
     rows = prepare(a, a.out / "config.json")
+    text_ablation = bool(getattr(a, "text_ablation", False))
     groups = {"base": None}
     if a.adapter:
         groups["rl"] = a.adapter
-    results = {k: completed(a.out / f"{k}.jsonl", rows) for k in ("direct", *groups)}
+    result_keys = ["direct", *groups] + (
+        [f"{k}_text" for k in groups] if text_ablation else []
+    )
+    results = {k: completed(a.out / f"{k}.jsonl", rows) for k in result_keys}
     plans = {}
     for group, adapter in groups.items():
-        if len(results[group]) == len(rows):
+        needed = (group, f"{group}_text") if text_ablation else (group,)
+        if all(len(results[k]) == len(rows) for k in needed):
             continue
         cache = a.out / f"{group}.plans.jsonl"
         plans[group] = completed(cache, rows)
@@ -177,70 +182,137 @@ def evaluate(a, loader=load_generator):
                             for pos, i in enumerate(chunk_indices)
                             if i >= len(results[key])
                         ]
-                        if not missing:
-                            continue
-                        pending_records = {}
-                        edit_items = []
-                        with ExitStack() as edit_stack:
-                            for pos in missing:
-                                i = chunk_indices[pos]
-                                row = rows[i]
-                                plan = plans[key][i]
-                                call = plan["tool"]
-                                if call:
-                                    edited = edit_stack.enter_context(
-                                        apply_edit(images[pos], regions(row), call)
-                                    )
-                                    edit_items.append((pos, i, row, plan, edited))
-                                else:
-                                    direct = results["direct"][i]
-                                    pending_records[pos] = {
-                                        **direct,
-                                        "first": plan["first"],
-                                        "seconds": plan["seconds"] + direct["seconds"],
-                                    }
-                            if edit_items:
-                                t0 = time.perf_counter()
-                                edited_outputs = reader(
-                                    [
+                        if missing:
+                            pending_records = {}
+                            edit_items = []
+                            with ExitStack() as edit_stack:
+                                for pos in missing:
+                                    i = chunk_indices[pos]
+                                    row = rows[i]
+                                    plan = plans[key][i]
+                                    call = plan["tool"]
+                                    if call:
+                                        edited = edit_stack.enter_context(
+                                            apply_edit(images[pos], regions(row), call)
+                                        )
+                                        edit_items.append((pos, i, row, plan, edited))
+                                    else:
+                                        direct = results["direct"][i]
+                                        pending_records[pos] = {
+                                            **direct,
+                                            "first": plan["first"],
+                                            "seconds": plan["seconds"] + direct["seconds"],
+                                        }
+                                if edit_items:
+                                    t0 = time.perf_counter()
+                                    edited_outputs = reader(
                                         [
-                                            user(
-                                                reader_prompt(row, plan["tool"]),
-                                                2,
-                                            )
-                                        ]
-                                        for _, _, row, plan, _ in edit_items
-                                    ],
-                                    [
-                                        [images[pos], edited]
-                                        for pos, _, _, _, edited in edit_items
-                                    ],
+                                            [
+                                                user(
+                                                    reader_prompt(row, plan["tool"]),
+                                                    2,
+                                                )
+                                            ]
+                                            for _, _, row, plan, _ in edit_items
+                                        ],
+                                        [
+                                            [images[pos], edited]
+                                            for pos, _, _, _, edited in edit_items
+                                        ],
+                                    )
+                                    read_elapsed = (time.perf_counter() - t0) / len(
+                                        edit_items
+                                    )
+                                    for (pos, i, row, plan, _), final in zip(
+                                        edit_items, edited_outputs
+                                    ):
+                                        pending_records[pos] = {
+                                            "id": row["id"],
+                                            "image": row["images"][0],
+                                            "source": row["source"],
+                                            "first": plan["first"],
+                                            "final": final,
+                                            "tool": plan["tool"],
+                                            "correct": reward(final, row["solution"]),
+                                            "solution": row["solution"],
+                                            "seconds": plan["seconds"] + read_elapsed,
+                                        }
+                            for pos in missing:
+                                result = pending_records[pos]
+                                results[key].append(result)
+                                print(
+                                    json.dumps(result, ensure_ascii=False),
+                                    file=files[key],
+                                    flush=True,
                                 )
-                                read_elapsed = (time.perf_counter() - t0) / len(
-                                    edit_items
-                                )
-                                for (pos, i, row, plan, _), final in zip(
-                                    edit_items, edited_outputs
-                                ):
-                                    pending_records[pos] = {
-                                        "id": row["id"],
-                                        "image": row["images"][0],
-                                        "source": row["source"],
-                                        "first": plan["first"],
-                                        "final": final,
-                                        "tool": plan["tool"],
-                                        "correct": reward(final, row["solution"]),
-                                        "solution": row["solution"],
-                                        "seconds": plan["seconds"] + read_elapsed,
-                                    }
-                        for pos in missing:
-                            result = pending_records[pos]
-                            results[key].append(result)
-                            print(
-                                json.dumps(result, ensure_ascii=False),
-                                file=files[key],
-                                flush=True,
-                            )
+                        if text_ablation:
+                            text_key = f"{key}_text"
+                            missing_text = [
+                                pos
+                                for pos, i in enumerate(chunk_indices)
+                                if i >= len(results[text_key])
+                            ]
+                            if missing_text:
+                                pending_text = {}
+                                text_items = []
+                                for pos in missing_text:
+                                    i = chunk_indices[pos]
+                                    row = rows[i]
+                                    plan = plans[key][i]
+                                    call = plan["tool"]
+                                    if call:
+                                        text_items.append((pos, i, row, plan))
+                                    else:
+                                        direct = results["direct"][i]
+                                        pending_text[pos] = {
+                                            **direct,
+                                            "first": plan["first"],
+                                            "seconds": plan["seconds"]
+                                            + direct["seconds"],
+                                        }
+                                if text_items:
+                                    t0 = time.perf_counter()
+                                    text_outputs = reader(
+                                        [
+                                            [
+                                                user(
+                                                    reader_prompt(
+                                                        row,
+                                                        plan["tool"],
+                                                        include_edit=False,
+                                                    ),
+                                                    1,
+                                                )
+                                            ]
+                                            for _, _, row, plan in text_items
+                                        ],
+                                        [[images[pos]] for pos, _, _, _ in text_items],
+                                    )
+                                    text_elapsed = (
+                                        time.perf_counter() - t0
+                                    ) / len(text_items)
+                                    for (pos, i, row, plan), final in zip(
+                                        text_items, text_outputs
+                                    ):
+                                        pending_text[pos] = {
+                                            "id": row["id"],
+                                            "image": row["images"][0],
+                                            "source": row["source"],
+                                            "first": plan["first"],
+                                            "final": final,
+                                            "tool": plan["tool"],
+                                            "correct": reward(final, row["solution"]),
+                                            "solution": row["solution"],
+                                            "seconds": plan["seconds"] + text_elapsed,
+                                        }
+                                for pos in missing_text:
+                                    result = pending_text[pos]
+                                    results[text_key].append(result)
+                                    print(
+                                        json.dumps(result, ensure_ascii=False),
+                                        file=files[text_key],
+                                        flush=True,
+                                    )
                 done = chunk_indices[-1] + 1
                 if done // 25 > chunk_start // 25 or done == len(rows):
                     print(f"[READ ] {done}/{len(rows)}", flush=True)
@@ -248,7 +320,11 @@ def evaluate(a, loader=load_generator):
     for key, values in results.items():
         print(f"[{key}] ", end="")
         summary[key] = _print_summary(values)
-    for before, after in [("direct", "base"), ("base", "rl"), ("direct", "rl")]:
+    pairs = [("direct", "base"), ("base", "rl"), ("direct", "rl")]
+    if text_ablation:
+        for key in groups:
+            pairs.extend([("direct", f"{key}_text"), (f"{key}_text", key)])
+    for before, after in pairs:
         if after in results:
             print(f"[PAIR ] {before} -> {after}")
             summary[f"{before}_to_{after}"] = compare(
@@ -278,6 +354,11 @@ def main():
     )
     cli.add_argument("--max-new-tokens", type=int, default=512)
     cli.add_argument("--batch-size", type=int, default=1)
+    cli.add_argument(
+        "--text-ablation",
+        action="store_true",
+        help="Also evaluate focus labels without edited images",
+    )
     cli.add_argument("--system", choices=[""], default="", help="No system prompt")
     cli.add_argument(
         "--resume",

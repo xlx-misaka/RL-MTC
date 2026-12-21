@@ -28,7 +28,7 @@ def main():
     )
     tok = processor.tokenizer
     scheduler = ReFocusTurn(max_turns=2, tokenizer=tok)
-    row = json.loads((data / "smoke_32.jsonl").read_text().splitlines()[0])
+    row = json.loads((data / "smoke_32.jsonl").read_text(encoding="utf-8").splitlines()[0])
     boxes = regions(row)
 
     def sample():

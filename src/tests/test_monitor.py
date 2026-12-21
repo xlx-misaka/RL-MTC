@@ -49,18 +49,40 @@ class TrackingFailures(TestCase):
             args = SimpleNamespace(output_dir=tmp)
             state = SimpleNamespace(is_world_process_zero=True, global_step=0, max_steps=2)
             monitor.on_train_begin(args, state, None, model=torch.nn.Linear(1, 1))
-            edit = {"action": "box", "region_ids": ["X1"], "images": [b"excluded"]}
+            edit = {
+                "action": "box",
+                "region_ids": ["X1"],
+                "first_turn": '{"tool":"box","ids":["X1"]}',
+                "images": [b"excluded"],
+            }
             for step, answers in enumerate((["1", "0"], ["1", "1"]), 1):
                 scorer(answers, ["1", "1"], rollout_infos=[{}, edit], record_id=["a", "a"])
                 state.global_step = step
                 monitor.on_log(args, state, None, logs={"loss": 0.1})
+            scorer(["1", '{"to'], ["1", "1"], rollout_infos=[{}, {}], record_id=["b", "b"])
+            state.global_step = 3
+            monitor.on_log(args, state, None, logs={"loss": 0.1})
             monitor.on_train_end(args, state, None)
-            groups = [json.loads(line) for line in (Path(tmp) / "trajectories.jsonl").read_text().splitlines()]
-            self.assertEqual([g["step"] for g in groups], [1, 2])
+            groups = [json.loads(line) for line in (Path(tmp) / "trajectories.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertEqual([g["step"] for g in groups], [1, 2, 3])
             self.assertEqual(groups[0]["samples"][1]["ids"], ["X1"])
-            self.assertEqual(monitor.summary["overall_effective_rate"], 0.5)
+            self.assertEqual(
+                groups[0]["samples"][1]["first_turn"], '{"tool":"box","ids":["X1"]}'
+            )
+            self.assertEqual(groups[2]["samples"][1]["action"], "invalid")
+            self.assertAlmostEqual(monitor.summary["overall_effective_rate"], 2 / 3)
             self.assertEqual(monitor.summary["overall_paired_gain"], -0.5)
             self.assertFalse(scorer.groups)
+
+    def test_on_log_handles_none_reward_funcs(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {"SWANLAB_MODE": "disabled"}):
+            monitor = TrainingMonitor(None, SimpleNamespace(reward_funcs=None))
+            args = SimpleNamespace(output_dir=tmp)
+            state = SimpleNamespace(is_world_process_zero=True, global_step=0, max_steps=1)
+            monitor.on_train_begin(args, state, None, model=torch.nn.Linear(1, 1))
+            state.global_step = 1
+            monitor.on_log(args, state, None, logs={"loss": 0.25})
+            self.assertEqual(monitor.summary["loss"], 0.25)
 
     def test_save_notifies_volume(self):
         job = "f" * 32

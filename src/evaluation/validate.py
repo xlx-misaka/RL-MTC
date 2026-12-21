@@ -27,6 +27,7 @@ def checkpoints(run, interval):
 
 
 def validate(run, model, data, interval=0, limit=64, batch_size=1):
+    run, model, data = Path(run), Path(model), Path(data)
     profile = json.loads((run / "profile.json").read_text(encoding="utf-8"))
     if interval == 0:
         interval = 1 if profile.get("stage") == "pilot" else 100
@@ -37,8 +38,14 @@ def validate(run, model, data, interval=0, limit=64, batch_size=1):
         raise ValueError(
             "No eligible saved adapters. Pass the run directory and check --interval."
         )
-    if "base_model" in profile and model_identity(model) != profile["base_model"]:
-        raise ValueError("Base model differs from training")
+    if "base_model" in profile:
+        saved_base = profile["base_model"]
+        actual_base = model_identity(model)
+        if isinstance(saved_base, dict) and "sha256" in saved_base:
+            if actual_base["sha256"] != saved_base["sha256"]:
+                raise ValueError("Base model differs from training")
+        elif actual_base != saved_base:
+            raise ValueError("Base model differs from training")
     output = run / "validation" / f"chart_val-{limit or 'all'}"
     output.mkdir(parents=True, exist_ok=True)
     scores = []
@@ -85,6 +92,7 @@ def validate(run, model, data, interval=0, limit=64, batch_size=1):
                 "step": step,
                 "adapter": adapter.name,
                 "accuracy": sum(r["correct"] for r in rows) / len(rows),
+                "tool_rate": sum(bool(r.get("tool")) for r in rows) / len(rows),
             }
         )
     best = max(scores, key=lambda row: row["accuracy"])
@@ -93,7 +101,7 @@ def validate(run, model, data, interval=0, limit=64, batch_size=1):
     temp.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     temp.replace(output / "summary.json")
     print(
-        f"[BEST ] {run / best['adapter']} | chart_val={best['accuracy']:.2%} | n={len(ids)}"
+        f"[BEST ] {run / best['adapter']} | chart_val={best['accuracy']:.2%} | tool_rate={best['tool_rate']:.2%} | n={len(ids)}"
     )
     return report
 

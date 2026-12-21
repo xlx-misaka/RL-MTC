@@ -65,7 +65,7 @@ def main():
     )
     optim = torch.optim.AdamW(params, lr=1e-4, weight_decay=0)
     data = Path("data/vtool")
-    row = json.loads((data / "smoke_32.jsonl").read_text().splitlines()[0])
+    row = json.loads((data / "smoke_32.jsonl").read_text(encoding="utf-8").splitlines()[0])
     with Image.open(data / row["images"][0]) as src:
         im = src.convert("RGB")
     boxes = regions(row)

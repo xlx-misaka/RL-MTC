@@ -18,8 +18,11 @@ except ImportError:
     from fetch import raw, sources, verify
 
 out = Path("data/vtool")
-out.mkdir(exist_ok=True, parents=True)
-(out / "images").mkdir(exist_ok=True)
+
+
+def _ensure_out():
+    out.mkdir(exist_ok=True, parents=True)
+    (out / "images").mkdir(exist_ok=True)
 
 
 def js(x):
@@ -27,13 +30,15 @@ def js(x):
 
 
 def write(name, rows):
-    with (out / (name + ".jsonl")).open("w") as f:
+    _ensure_out()
+    with (out / (name + ".jsonl")).open("w", encoding="utf-8") as f:
         for r in rows:
             print(js(r), file=f)
     print(name, len(rows), flush=True)
 
 
 def image(b):
+    _ensure_out()
     h = hashlib.sha256(b).hexdigest()
     with Image.open(io.BytesIO(b)) as im:
         if im.format is None:
@@ -93,6 +98,7 @@ def charts(split):
 
 
 def tables():
+    _ensure_out()
     seen = set()
     entries = []
     with zipfile.ZipFile(raw / "tablevqabench.zip") as z:
@@ -187,13 +193,15 @@ def _has_valid_box(meta):
 
 
 if __name__ == "__main__":
+    _ensure_out()
     for path, x, _ in sources():
         verify(path, x)
     train = tables()
     val = charts("val")
     test = charts("test")
     chart = charts("train")
-    test_table = [json.loads(l) for l in (out / "table_test.jsonl").open()]
+    with (out / "table_test.jsonl").open(encoding="utf-8") as f:
+        test_table = [json.loads(line) for line in f]
     blocked = {r["images"][0] for r in val + test + test_table}
     valid_tables = [
         r

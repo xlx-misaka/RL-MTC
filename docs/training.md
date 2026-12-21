@@ -90,6 +90,8 @@ rank 32、alpha 64、dropout 0。两阶段均设 warmup 比例 0.03、梯度裁�
 
 SFT 完成后会自动将 SFT LoRA 合并到基座（输出至 `sft/merged/`，记录 `.merged.json` 以支持复用），
 再以 `sft/merged/` 作为 `--model` 挂载一套全新 LoRA 启动 GRPO。
+替换已损坏的 `sft/merged/` 后会自动清理临时备份目录；若 `sft/merged/` 含非合并文件则会拒绝覆盖并报错。
+使用 `--init-from-sft` 时若原运行目录的 `sft/merged/` 已通过校验，会只读复用而不再重复合并。
 这样参考策略严格等于 SFT 模型，第 0 步初始 KL 接近 0，避免把模型拉回未 SFT 基座。
 原理见 [GRPO 如何接续 SFT](architecture.md#grpo-如何接续-sft)。
 
@@ -104,7 +106,9 @@ SFT 完成后会自动将 SFT LoRA 合并到基座（输出至 `sft/merged/`，�
   `sft/merged/`（含隐藏文件 `.merged.json`），或准备原基座和对应的 `sft/checkpoint-N/`。
   评测先核对合并模型的来源和文件大小，缺失时校验基座及 SFT 适配器摘要并重新合并。
 
-每次记录训练指标时，`grpo/trajectories.jsonl` 按题组保存样本 ID、动作、选区、最终回复和奖励。
+每次记录训练指标时，`grpo/trajectories.jsonl` 按题组保存样本 ID、动作、选区、首轮工具原始输出 `first_turn`、最终回复和奖励。
+未能解析为合法工具调用但形似 JSON/工具请求的回复（如单引号键、大写键、仅含 `ids`/`action`、截断的 `{` 或违反协议的 JSON + `<answer>`）会被归类为 `invalid`，避免拉低 `tool/direct_accuracy` 并虚高 `tool/paired_gain`。
+若底层未传入 `record_id`/`prompt_id`，则按初始用户消息（而非会随多轮变化的完整 `messages`）及标准答案兜底分组。
 `group/effective_rate` 是同组既有正确也有错误答案的比例。`tool/paired_gain` 只统计同题同时出现
 直答和有效编辑的组，先计算每组编辑准确率减直答准确率，再按组平均。结合 `tool/paired_count`
 解读，不能据此推断工具调用的因果效果。`summary.json` 的 `overall_effective_rate` 和

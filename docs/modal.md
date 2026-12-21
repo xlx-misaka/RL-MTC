@@ -153,6 +153,7 @@ for split in chart_val chart_test table_test; do
   "${job[@]}" --task collab --adapter "$adapter" --split "$split" \
     --batch-size 4 --out "outputs/collab/$split"
 done
+# 可选：分离图像编辑与标签提示各自的收益，追加 --text-ablation
 "${job[@]}" --task eval --model 4b --adapter "$adapter" --split chart_val \
   --batch-size 4 --out outputs/eval/4b_rl_chart_val.jsonl
 ```

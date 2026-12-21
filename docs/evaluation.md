@@ -14,7 +14,7 @@ uv run --locked --extra gpu python -m src.evaluation.validate --run "$RUN"
 uv run --locked --extra gpu python -m src.evaluation.validate --run "$RUN" --limit 0
 ```
 
-以完整验证的 `[BEST ]` 路径为准，准确率相同取较早一步。
+以完整验证的 `[BEST ]` 路径为准，准确率相同取较早一步。`summary.json` 的 `scores` 同时记录每个检查点的 `accuracy` 和 `tool_rate`，校验基座时仅比对权重 SHA-256（与 `single.py` / `launch.py` 一致）。
 两次结果分别保存在 `$RUN/validation/chart_val-64/` 和 `$RUN/validation/chart_val-all/`。
 检查各自的 `summary.json`，避免把初筛结果当成正式结果。
 本地脚本用 `--limit 0` 表示全部题目，Modal 的 validate 任务需显式传 `--limit 813`。
@@ -95,7 +95,9 @@ uv run --locked --extra gpu python -m src.evaluation.collab \
 
 脚本对每组报告准确率、调用率和平均耗时，按图像分组计算配对准确率差和 95% 置信区间。
 重点看 rl 相对 base 的变化。即使三组准确率依次提高，也要检查置信区间和工具误导的错例。
-编辑图与标签同时变化，无法仅凭这个对照分离图像编辑和标签提示各自的收益。
+默认对照中编辑图与标签同时变化，无法仅凭这个对照分离图像编辑和标签提示各自的收益。
+加上 `--text-ablation` 可额外生成 `base_text.jsonl` 和 `rl_text.jsonl`（只给原图和 4B 选出的区域标签提示，不提供编辑图），
+并输出 `direct -> *_text` 与 `*_text -> *`（例如 `direct -> rl_text`、`rl_text -> rl`）的配对 bootstrap 对比。
 选好检查点后再跑完整测试，保留负结果。
 
 ```bash

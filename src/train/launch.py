@@ -184,6 +184,20 @@ def create_run(base, tier, job, resume, init_from_sft=None):
     return run
 
 
+def _is_merge_dir(folder):
+    if not folder.is_dir() or folder.is_symlink():
+        return False
+    entries = list(folder.iterdir())
+    if not entries:
+        return True
+    if any(p.is_dir() or p.is_symlink() for p in entries):
+        return False
+    names = {p.name for p in entries}
+    if ".merged.json" in names:
+        return True
+    return "config.json" in names and any(name.endswith(".safetensors") for name in names)
+
+
 def merge_sft(base_model, adapter, target, expected):
     target = Path(target)
     if target.name != "merged" or target.parent.name != "sft" or target.is_symlink():
@@ -191,6 +205,8 @@ def merge_sft(base_model, adapter, target, expected):
     if merged_ready(target, expected):
         print(f"[MERGE] reusing | {target}", flush=True)
         return
+    if target.exists() and not _is_merge_dir(target):
+        raise ValueError(f"Refusing to overwrite non-merge directory: {target}")
     import torch
     from peft import PeftModel
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
@@ -221,6 +237,8 @@ def merge_sft(base_model, adapter, target, expected):
             if backup.exists() and not target.exists():
                 backup.rename(target)
             raise
+        if backup.exists():
+            shutil.rmtree(backup)
         del merged, base
         gc.collect()
         if signal := os.getenv("RLMTC_COMMIT_FILE"):
@@ -282,7 +300,12 @@ def prepare_data(data, prepared, split, smoke, imported_examples=None):
     with tempfile.TemporaryDirectory(prefix="rlmtc-") as tmp:
         local = Path(tmp).resolve()
         images = set()
-        for name in sorted({split, "pilot_5000", "chart_val", "chart_test", "table_test"}):
+        splits = (
+            [split]
+            if imported_examples
+            else sorted({split, "pilot_5000", "chart_val", "chart_test", "table_test"})
+        )
+        for name in splits:
             index = local / f"{name}.jsonl"
             shutil.copyfile(data / index.name, index)
             if name in (split, "pilot_5000"):
@@ -402,6 +425,10 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
                 sft["resume_from_checkpoint"] = resume
     if imported:
         parent = init_from_sft
+        if phase != "grpo":
+            candidate = parent.parent / "merged"
+            if not preview or candidate.is_dir():
+                merged = candidate
         gm["init_from_sft"] = True
     if not imported and phase != "grpo" and parent != resume:
         launch("sft", sft, sm, preview)
@@ -431,6 +458,11 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
     launch("grpo", grpo, gm, preview)
 
 
+def _optional_path(value):
+    value = value.strip()
+    return Path(value) if value else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("stage", nargs="?", default="smoke", choices=CONFIG["stages"])
@@ -444,8 +476,12 @@ def main():
     )
     parser.add_argument("--model", default=os.getenv("MODEL", PLANNER), type=Path)
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--init-from-sft", type=Path, default=os.getenv("INIT_FROM_SFT"))
-    parser.add_argument("--resume", type=Path, default=os.getenv("RESUME"))
+    parser.add_argument(
+        "--init-from-sft", type=_optional_path, default=os.getenv("INIT_FROM_SFT") or None
+    )
+    parser.add_argument(
+        "--resume", type=_optional_path, default=os.getenv("RESUME") or None
+    )
     cli = parser.parse_args()
     if cli.resume and cli.init_from_sft:
         parser.error("Choose --resume or --init-from-sft")

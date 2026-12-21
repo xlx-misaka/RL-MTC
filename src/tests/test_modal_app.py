@@ -220,6 +220,9 @@ class ModalAppHelpers(TestCase):
             args = runtime.return_value.remote.call_args.kwargs
             self.assertEqual(args["validation_run"], "outputs/run/grpo")
             self.assertEqual(args["limit"], 64)
+            self.mod.main(task="collab", model="4b", reader="8b", text_ablation=True)
+            args = runtime.return_value.remote.call_args.kwargs
+            self.assertTrue(args["text_ablation"])
 
     def test_command_builders(self):
         train_cmd = self.mod.build_train_cmd("full", "4b", memory=40)
@@ -263,9 +266,17 @@ class ModalAppHelpers(TestCase):
             batch_size=4,
             image_tokens=896,
             resume=True,
+            text_ablation=True,
         )
         self.assertEqual(collab_cmd[:3], ["python", "-m", "src.evaluation.collab"])
         self.assertIn("models/Qwen3-VL-4B-Instruct", collab_cmd)
         self.assertIn("models/Qwen3-VL-8B-Instruct", collab_cmd)
         self.assertIn("--batch-size", collab_cmd)
+        self.assertIn("--text-ablation", collab_cmd)
         self.assertIn("--resume", collab_cmd)
+        single_cmd = self.mod.build_eval_cmd(
+            out="outputs/eval/single.jsonl",
+            model="4b",
+            text_ablation=True,
+        )
+        self.assertNotIn("--text-ablation", single_cmd)

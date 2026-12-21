@@ -15,11 +15,24 @@ from swift.rollout import MultiTurnScheduler, multi_turns
 
 try:
     from src.train.monitor import TrainingMonitor
-    from src.train.vtool import apply_edit, edited_prompt, parse, reward
+    from src.train.vtool import apply_edit, classify_action, edited_prompt, parse, reward
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from monitor import TrainingMonitor
-    from vtool import apply_edit, edited_prompt, parse, reward
+    from vtool import apply_edit, classify_action, edited_prompt, parse, reward
+
+
+def _prompt_key(obj):
+    if isinstance(obj, str):
+        return obj
+    if isinstance(obj, list) and obj:
+        first = obj[0]
+        return (
+            json.dumps(first, sort_keys=True, ensure_ascii=False, default=str)
+            if isinstance(first, dict)
+            else str(first)
+        )
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str)
 
 
 def _extract_text(completion):
@@ -86,6 +99,7 @@ class ReFocusTurn(MultiTurnScheduler):
                 "images": list(infer_request.images),
                 "action": call["tool"],
                 "region_ids": call["ids"],
+                "first_turn": response_choice.message.content,
             },
         }
 
@@ -116,19 +130,32 @@ class ReFocusReward(ORM):
         # generation_batch_size. Never retain image bytes or GPU tensors here.
         batches = defaultdict(list)
         empty = [None] * len(scores)
+        record_ids = kwargs.get("record_id") or empty
+        prompt_ids = kwargs.get("prompt_id") or empty
+        prompts = kwargs.get("prompts") or kwargs.get("messages") or empty
         rows = zip(
-            kwargs.get("record_id") or empty, kwargs.get("prompt_id") or empty,
+            record_ids, prompt_ids, prompts,
             kwargs.get("rollout_infos") or empty, completions, solution, scores,
             strict=True,
         )
-        for record_id, prompt_id, info, text, gold, score in rows:
+        for record_id, prompt_id, prompt_obj, info, text, gold, score in rows:
             info = info or {}
             response = _extract_text(text)
-            action = info.get("action") or ('invalid' if '"tool"' in response else 'direct')
-            batches[record_id, prompt_id].append({
-                "record_id": record_id, "action": action,
-                "ids": info.get("region_ids", []), "completion": response,
-                "solution": gold, "reward": score,
+            action = classify_action(response, info)
+            if record_id is not None or prompt_id is not None:
+                key = (record_id, prompt_id)
+            elif prompt_obj is not None:
+                key = ("prompt", _prompt_key(prompt_obj), str(gold))
+            else:
+                key = ("solution", str(gold))
+            batches[key].append({
+                "record_id": record_id,
+                "action": action,
+                "ids": info.get("region_ids", []),
+                "first_turn": info.get("first_turn"),
+                "completion": response,
+                "solution": gold,
+                "reward": score,
             })
         self.groups.extend(batches.values())
         return scores

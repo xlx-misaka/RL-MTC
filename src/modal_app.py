@@ -112,6 +112,7 @@ def build_eval_cmd(
     max_new_tokens: int = 512,
     resume: bool = False,
     reader: str = "",
+    text_ablation: bool = False,
 ) -> list[str]:
     if reader:
         cmd = [
@@ -147,6 +148,8 @@ def build_eval_cmd(
         cmd.extend(["--adapter", adapter])
     if image_tokens > 0:
         cmd.extend(["--image-tokens", str(image_tokens)])
+    if reader and text_ablation:
+        cmd.append("--text-ablation")
     if resume:
         cmd.append("--resume")
     return cmd
@@ -353,6 +356,7 @@ def eval_job(
     image_tokens: int = 0,
     max_new_tokens: int = 512,
     resume: bool = False,
+    text_ablation: bool = False,
     out: str = "outputs/eval/result.jsonl",
 ) -> None:
     _link_volume()
@@ -387,6 +391,7 @@ def eval_job(
         image_tokens=image_tokens,
         max_new_tokens=max_new_tokens,
         resume=resume,
+        text_ablation=text_ablation,
     )
     _run_checked(cmd)
 
@@ -428,6 +433,7 @@ def main(
     resume: str = "",
     init_from_sft: str = "",
     resume_eval: bool = False,
+    text_ablation: bool = False,
     out: str = "",
     swanlab_mode: str = "auto",
     swanlab_project: str = "RL-MTC",
@@ -496,6 +502,7 @@ def main(
             image_tokens=image_tokens,
             max_new_tokens=max_new_tokens,
             resume=resume_eval,
+            text_ablation=text_ablation and collab,
             out=out or output,
         )
     else:

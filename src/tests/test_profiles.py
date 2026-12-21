@@ -73,7 +73,7 @@ class Profiles(TestCase):
             run = launcher.create_run(base, "40", job, None)
             self.assertRegex(run.name, r"^[0-9]{8}-[0-9]{4}-4b-40gb-[a-z0-9_]{8}$")
             self.assertNotIn(job, run.name)
-            info = json.loads((run / "run.json").read_text())
+            info = json.loads((run / "run.json").read_text(encoding="utf-8"))
             self.assertEqual(info["job_id"], job)
             self.assertTrue(info["started_at"].endswith("+08:00"))
             for phase in ("sft", "grpo"):
@@ -96,7 +96,7 @@ class Profiles(TestCase):
             retry = launcher.create_run(base, "40", job, folder)
             self.assertEqual(retry.parent, base)
             self.assertIn("-对照-beta-01-", retry.name)
-            info = json.loads((retry / "run.json").read_text())
+            info = json.loads((retry / "run.json").read_text(encoding="utf-8"))
             self.assertEqual(info["resume_from"], str(folder))
             self.assertEqual(info["experiment_names"]["grpo"], "对照 / beta-01-grpo")
             self.assertEqual(latest_saved(base, job)[0], folder)

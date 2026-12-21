@@ -82,6 +82,17 @@ def action(row):
     return ("highlight" if dense >= 9 else "box"), ids
 
 
+def _format_answer(gold):
+    if "|||" in gold:
+        parts = [p.strip() for p in gold.split("|||") if p.strip()]
+        if len(parts) > 1:
+            sep = "; " if any("," in p for p in parts) else ", "
+            candidate = sep.join(parts)
+            if reward(f"<answer>{candidate}</answer>", gold):
+                return candidate
+    return gold
+
+
 def build(data, dest, smoke=False):
     data, dest = Path(data).resolve(), Path(dest).resolve()
     quotas = (
@@ -94,7 +105,7 @@ def build(data, dest, smoke=False):
     held = {
         json.loads(line)["images"][0]
         for split in ("chart_val", "chart_test", "table_test")
-        for line in (data / f"{split}.jsonl").read_text().splitlines()
+        for line in (data / f"{split}.jsonl").read_text(encoding="utf-8").splitlines()
     }
     dest.mkdir(parents=True, exist_ok=True)
     for r in reviewed_rows(data / "pilot_5000.jsonl", dest / "sft.review.json"):
@@ -117,7 +128,7 @@ def build(data, dest, smoke=False):
             if source in used:
                 continue
             gold = str(row["solution"]).strip()
-            answer = f"<answer>{gold}</answer>"
+            answer = f"<answer>{_format_answer(gold)}</answer>"
             if not gold or "<image>" in gold or not reward(answer, gold):
                 continue
             messages = [{"role": "user", "content": prompt(row)}]

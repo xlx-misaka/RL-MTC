@@ -115,7 +115,30 @@ class Integrity(TestCase):
                 report = validate(root, root, root)
                 (root / "profile.json").write_text('{"image_tokens":768,"stage":"pilot"}')
                 pilot = validate(root, root, root)
+                model_dir = root / "model"
+                model_dir.mkdir()
+                (model_dir / "model.safetensors").write_bytes(b"weights")
+                base = model_identity(model_dir)
+                (root / "profile.json").write_text(
+                    json.dumps(
+                        {
+                            "image_tokens": 768,
+                            "stage": "pilot",
+                            "base_model": {
+                                "name": "renamed-dir",
+                                "revision": "other-rev",
+                                "sha256": base["sha256"],
+                            },
+                        }
+                    )
+                )
+                validate(root, model_dir, root)
+                (model_dir / "model.safetensors").write_bytes(b"changed")
+                self.assertRaisesRegex(
+                    ValueError, "Base model differs", validate, root, model_dir, root
+                )
             self.assertEqual([r["step"] for r in pilot["scores"]], [50, 100, 200, 225])
+            self.assertTrue(all(r["tool_rate"] == 0.0 for r in pilot["scores"]))
             self.assertEqual(pilot["best"]["step"], 50)
             self.assertEqual(report["best"]["step"], 200)
             self.assertEqual([r["step"] for r in report["scores"]], [100, 200, 225])
