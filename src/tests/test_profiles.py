@@ -114,6 +114,29 @@ class Profiles(TestCase):
         self.assertIn("sft/merged", preview)
         self.assertNotIn("--adapters", preview)
 
+    def test_merged_model_resolution(self):
+        from swift.model.model_meta import get_model_info_meta
+        from swift.template.register import get_template_meta
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            merged = root / "sft/merged"
+            merged.mkdir(parents=True)
+            (merged / "config.json").write_text(json.dumps({
+                "model_type": "qwen3_vl",
+                "architectures": ["Qwen3VLForConditionalGeneration"],
+            }))
+            args, _ = plan("pilot", "40", PLANNER, root, "grpo")
+            args["model"] = merged
+            parser = HfArgumentParser(DataClassType(RLHFArguments))
+            cli = parser.parse_args(command("grpo", args)[2:])
+            info, meta = get_model_info_meta(cli.model, model_type=cli.model_type)
+            self.assertEqual(info.model_type, "qwen3_vl")
+            self.assertEqual(meta.model_type, "qwen3_vl")
+            self.assertEqual(info.task_type, "causal_lm")
+            template = get_template_meta(info, meta, template_type=cli.template)
+            self.assertEqual(template.template_type, "qwen3_vl")
+
     def test_matrix(self):
         for phase, kind in (("sft", SftArguments), ("grpo", RLHFArguments)):
             parser = HfArgumentParser(DataClassType(kind))

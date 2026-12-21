@@ -35,6 +35,8 @@
   },
   "grpo": {
     "rlhf_type": "grpo",
+    "model_type": "qwen3_vl",
+    "template": "qwen3_vl",
     "reward_funcs": "refocus_match",
     "multi_turn_scheduler": "refocus_one_edit",
     "max_turns": "2",
