@@ -66,6 +66,41 @@ class Profiles(TestCase):
                 launcher.main()
                 pipeline.assert_called_once()
 
+    def test_dated_run_names_and_recovery(self):
+        job = "c" * 32
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {"SWANLAB_EXPERIMENT_NAME": ""}):
+            base = Path(tmp) / "pilot"
+            run = launcher.create_run(base, "40", job, None)
+            self.assertRegex(run.name, r"^[0-9]{8}-[0-9]{4}-4b-40gb-[a-z0-9_]{8}$")
+            self.assertNotIn(job, run.name)
+            info = json.loads((run / "run.json").read_text())
+            self.assertEqual(info["job_id"], job)
+            self.assertTrue(info["started_at"].endswith("+08:00"))
+            for phase in ("sft", "grpo"):
+                self.assertEqual(
+                    info["experiment_names"][phase],
+                    f"pilot-4b-{phase}-{run.name.rsplit('-', 1)[1]}",
+                )
+            folder = run / "grpo/checkpoint-25"
+            folder.mkdir(parents=True)
+            for name in RESUME_FILES:
+                (folder / name).write_bytes(b"data")
+            (folder / "trainer_state.json").write_text('{"global_step":25,"max_steps":50}')
+            (folder.parent / "profile.json").write_text(
+                '{"stage":"pilot","phase":"grpo","steps":50,"memory_tier":40}'
+            )
+            mark_saved(folder)
+            self.assertEqual(latest_saved(base, job)[0], folder)
+            self.assertEqual(latest_saved(base, "d" * 32), (None, None))
+            os.environ["SWANLAB_EXPERIMENT_NAME"] = "对照 / beta-01"
+            retry = launcher.create_run(base, "40", job, folder)
+            self.assertEqual(retry.parent, base)
+            self.assertIn("-对照-beta-01-", retry.name)
+            info = json.loads((retry / "run.json").read_text())
+            self.assertEqual(info["resume_from"], str(folder))
+            self.assertEqual(info["experiment_names"]["grpo"], "对照 / beta-01-grpo")
+            self.assertEqual(latest_saved(base, job)[0], folder)
+
     def test_default_single_gpu(self):
         preview = subprocess.check_output(
             [sys.executable, "-m", "src.train.launch", "smoke", "--dry-run"],

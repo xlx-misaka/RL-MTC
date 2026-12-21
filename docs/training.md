@@ -119,8 +119,28 @@ rank 32、alpha 64、dropout 0。两阶段均设 warmup 比例 0.03、梯度裁�
 uv run --locked --extra gpu bash src/train/run.sh pilot
 ```
 
-每次新实验都从基座开始。每次运行在 `outputs/<规模>/<运行目录>/` 创建独立目录。
-`prepared/` 保存训练输入，`sft/` 和 `grpo/` 分别保存配置、逐步日志、检查点和结束摘要。
+每次新实验都从基座开始。每次启动会在 `outputs/<规模>/` 下创建独立目录。
+例如，下面这次 pilot 在北京时间 2026 年 12 月 21 日 12:44 启动，使用 4B 模型和 40 GB 显存档。
+目录末尾的短 ID 对应默认 SwanLab 实验名的末尾，同一分钟启动的不同实验也能区分。
+
+```text
+outputs/pilot/20261221-1244-4b-40gb-ab12cd34/
+├── run.json
+├── prepared/
+├── sft/checkpoint-63/
+└── grpo/checkpoint-50/
+```
+
+`run.json` 记录启动时间、显存档、完整提交 ID、续训来源和两个阶段的预设名称。
+实际启动的阶段以 `sft/` 和 `grpo/` 内的日志为准。各阶段的 `swanlab.json` 记录线上或离线实验信息。
+`prepared/` 保存训练输入。检查点保留 `checkpoint-步数` 格式，便于 Swift 恢复训练。
+设置 `SWANLAB_EXPERIMENT_NAME=baseline` 后，目录末尾会变为 `-baseline-ab12cd34`。
+目录标签只保留字母、数字、下划线和连字符，最长 32 个字符。自定义 SwanLab 名称仍使用原始标签和阶段名。
+
+人工导出的分析表建议放在 `outputs/reports/`，文件名使用实验名加内容描述，
+例如 `pilot-4b-grpo-ab12cd34-step-metrics.csv` 和 `pilot-4b-grpo-ab12cd34-sampled-answers.csv`。
+训练前生成的示范仍放在 `outputs/demo-review/`。
+
 阶段交接由启动器自动完成。
 若任务被中断，传入同一规模下的 `--resume`。未完成的 SFT 会先恢复，再启动 GRPO。
 传入已完成的 SFT 末步可直接执行交接。传入 GRPO 断点则检查原始 SFT 目录、摘要和参数后恢复。

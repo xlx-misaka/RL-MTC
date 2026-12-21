@@ -26,6 +26,9 @@ job=("${cli[@]}" run -m src.modal_app)
 `--swanlab-project` 设置 SwanLab 项目名。默认实验名如 `smoke-4b-sft-jzpwzyhg` 和
 `smoke-4b-grpo-jzpwzyhg`，末尾对应同一次启动的输出目录后缀。续训会创建新目录并使用新后缀。
 传入 `--swanlab-name baseline` 时，两个阶段分别命名为 `baseline-sft` 和 `baseline-grpo`。
+新目录按北京时间排序，例如 `outputs/pilot/20261221-1244-4b-40gb-baseline-ab12cd34/`。
+完整的 Modal 提交 ID 保存在目录内的 `run.json`，自动恢复使用完整 ID 匹配。
+请保留此文件。旧目录仍按原格式识别，无需改名。详见[训练结果目录](training.md#启动与续训)。
 
 ## 准备数据和模型
 

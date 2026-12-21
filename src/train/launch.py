@@ -4,12 +4,14 @@ import argparse
 import json
 import math
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from src.weights import PLANNER, check_planner_path
@@ -143,6 +145,40 @@ def adapter_identity(path, step):
     }
 
 
+def experiment_name(run, stage, phase):
+    custom = os.getenv("SWANLAB_EXPERIMENT_NAME", "").strip()
+    if custom:
+        return f"{custom}-{phase}"
+    # Both legacy and dated directories end in the short attempt ID.
+    return f"{stage}-4b-{phase}-{run.name.rsplit('-', 1)[-1]}"
+
+
+def create_run(base, tier, job, resume):
+    now = datetime.now(timezone(timedelta(hours=8)))
+    label = os.getenv("SWANLAB_EXPERIMENT_NAME", "")
+    tag = re.sub(r"[^\w-]+", "-", label)[:32].strip("-_")
+    prefix = f"{now:%Y%m%d-%H%M}-4b-{tier}gb-"
+    if tag:
+        prefix += tag + "-"
+    base.mkdir(exist_ok=True, parents=True)
+    run = Path(tempfile.mkdtemp(prefix=prefix, dir=base)).resolve()
+    info = {
+        "started_at": now.isoformat(timespec="seconds"),
+        "stage": base.name,
+        "model": "4b",
+        "memory_tier": int(tier),
+        "job_id": job or None,
+        "resume_from": str(resume) if resume else None,
+        "experiment_names": {
+            phase: experiment_name(run, base.name, phase) for phase in ("sft", "grpo")
+        },
+    }
+    temp = run / "run.json.tmp"
+    temp.write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temp.replace(run / "run.json")
+    return run
+
+
 def launch(phase, args, meta, preview):
     cmd = command(phase, args)
     print(
@@ -169,13 +205,8 @@ def launch(phase, args, meta, preview):
             )
         )
         return
-    custom = env.get("SWANLAB_EXPERIMENT_NAME", "").strip()
-    run_dir = args["output_dir"].parent.name
-    suffix = run_dir.removeprefix(f"4b-1x{meta['memory_tier']}-")
-    if os.getenv("RLMTC_JOB_ID"):
-        suffix = suffix.removeprefix(os.environ["RLMTC_JOB_ID"] + "-")
-    env["SWANLAB_EXPERIMENT_NAME"] = (
-        f"{custom}-{phase}" if custom else f"{meta['stage']}-4b-{phase}-{suffix}"
+    env["SWANLAB_EXPERIMENT_NAME"] = experiment_name(
+        args["output_dir"].parent, meta["stage"], phase
     )
     if "resume_from_checkpoint" not in args:
         for key in ("SWANLAB_RUN_ID", "SWANLAB_RUN_RESUME"):
@@ -345,9 +376,7 @@ def main():
         if cli.dry_run:
             run = base / "preview"
         else:
-            base.mkdir(exist_ok=True, parents=True)
-            prefix = f"4b-1x{tier}-" + (f"{job}-" if job else "")
-            run = Path(tempfile.mkdtemp(prefix=prefix, dir=base)).resolve()
+            run = create_run(base, tier, job, cli.resume)
         print(
             f"[INIT ] 4B SFT → GRPO | {cli.stage} | SwanLab={os.getenv('SWANLAB_MODE', 'disabled')} | {run}",
             flush=True,

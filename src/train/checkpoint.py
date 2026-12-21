@@ -85,12 +85,25 @@ def mark_saved(folder):
     temp.replace(folder / "complete.json")
 
 
+def submission_runs(base, job):
+    # Old runs embedded the full submission ID in the directory name.
+    yield from base.glob(f"4b-1x*-{job}-*")
+    for path in base.glob("*/run.json"):
+        try:
+            info = json.loads(path.read_bytes())
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"[SKIP ] Invalid run metadata {path}: {exc}", flush=True)
+            continue
+        if isinstance(info, dict) and info.get("job_id") == job:
+            yield path.parent
+
+
 def latest_saved(base, job):
     """Select by phase and step across attempts of this submission only."""
     if len(job) != 32 or any(c not in "0123456789abcdef" for c in job):
         raise ValueError("Invalid training submission ID")
     candidates = []
-    for run in base.glob(f"4b-1x*-{job}-*"):
+    for run in submission_runs(base, job):
         for phase in ("sft", "grpo"):
             for folder in (run / phase).glob("checkpoint-*"):
                 step = folder.name.removeprefix("checkpoint-")
