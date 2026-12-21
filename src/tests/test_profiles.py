@@ -133,7 +133,7 @@ class Profiles(TestCase):
                 self.assertEqual(cli.callbacks, ["rlmtc_monitor"])
                 self.assertFalse(cli.add_version)
                 self.assertEqual(
-                    cli.gradient_accumulation_steps, 16 if phase == "sft" else 32
+                    cli.gradient_accumulation_steps, 16 if phase == "sft" else (32 if stage == "smoke" else 64)
                 )
                 if phase == "grpo":
                     self.assertEqual(cli.num_generations, 8)
@@ -254,7 +254,7 @@ class Profiles(TestCase):
                 calls.clear()
                 pipeline("smoke", "48", model, root / "handoff", root, parent)
                 self.assertEqual([phase for phase, _ in calls], ["grpo"])
-                self.assertEqual(calls[0][1]["model"], merged)
+                self.assertEqual(calls[0][1]["model"], root / "handoff/sft/merged")
                 self.assertNotIn("adapters", calls[0][1])
                 finished = root / "first/grpo/checkpoint-4"
                 with self.assertRaisesRegex(ValueError, "already completed"):
@@ -281,8 +281,28 @@ class Profiles(TestCase):
                 pipeline("smoke", "48", model, root / "second", root, ckpt)
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(calls[0][1]["resume_from_checkpoint"], ckpt)
-                self.assertEqual(calls[0][1]["model"], merged)
+                self.assertEqual(calls[0][1]["model"], root / "second/sft/merged")
                 self.assertNotIn("adapters", calls[0][1])
+                calls.clear()
+                with self.assertRaisesRegex(ValueError, "completed SFT"):
+                    pipeline("smoke", "48", model, root / "bad", root, init_from_sft=mid)
+                with self.assertRaisesRegex(ValueError, "Choose"):
+                    pipeline("smoke", "48", model, root / "bad", root, ckpt, init_from_sft=parent)
+                with patch.dict(CONFIG["sft"], learning_rate="3e-5"):
+                    pipeline("smoke", "48", model, root / "new", root, init_from_sft=parent)
+                self.assertEqual([phase for phase, _ in calls], ["grpo"])
+                self.assertEqual(calls[0][1]["model"], root / "new/sft/merged")
+                self.assertNotIn("resume_from_checkpoint", calls[0][1])
+                imported = json.loads((root / "new/grpo/profile.json").read_text())
+                self.assertEqual(imported["sft_training"]["learning_rate"], "1e-5")
+                self.assertTrue(imported["init_from_sft"])
+                new_mid = root / "new/grpo/checkpoint-2"
+                new_mid.mkdir()
+                (new_mid / "trainer_state.json").write_text('{"global_step":2,"max_steps":4}')
+                pipeline("smoke", "48", model, root / "again", root, new_mid)
+                self.assertEqual(calls[-1][1]["resume_from_checkpoint"], new_mid)
                 (parent / "adapter_model.safetensors").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "sft_identity"):
+                    pipeline("smoke", "48", model, root / "changed", root, new_mid)
                 with self.assertRaisesRegex(ValueError, "sft_identity"):
                     pipeline("smoke", "48", model, root / "third", root, ckpt)

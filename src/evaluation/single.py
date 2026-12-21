@@ -11,6 +11,7 @@ from pathlib import Path
 from PIL import Image
 
 from src.weights import PLANNER
+from src.train.checkpoint import adapter_profile, merged_ready, model_identity, sft_weights
 from src.evaluation.state import completed, prepare
 from src.train.vtool import apply_edit, edited_prompt, parse, prompt, regions, reward
 
@@ -40,22 +41,24 @@ def resolve_base_and_sft(model_path, adapter):
     """Locate the merged SFT base (or SFT adapter fallback) for a GRPO checkpoint."""
     if not adapter:
         return model_path, None
-    profile_path = Path(adapter).parent / "profile.json"
-    if not profile_path.is_file():
-        return model_path, None
-    profile = json.loads(profile_path.read_text(encoding="utf-8"))
-    if profile.get("phase") != "grpo" or not profile.get("sft_merged"):
-        return model_path, None
-    merged = Path(profile["sft_merged"])
-    if (merged / "config.json").is_file():
-        return str(merged), None
-    sft_ckpt = profile.get("sft_checkpoint")
-    if sft_ckpt and (Path(sft_ckpt) / "adapter_config.json").is_file():
-        return model_path, sft_ckpt
-    raise ValueError(
-        f"GRPO adapter {adapter} requires either sft_merged ({merged}) "
-        f"or sft_checkpoint ({sft_ckpt}) to reconstruct the base model."
-    )
+    profile = adapter_profile(adapter)
+    if not profile.get("sft_merged"):
+        return model_path, None  # Legacy adapters include their SFT updates.
+    expected = {key: profile[key] for key in ("base_model", "sft_identity")}
+    root = Path(adapter).parent.parent
+    for merged in (root / "sft/merged", Path(profile["sft_merged"]), Path(model_path)):
+        if merged_ready(merged, expected):
+            return str(merged), None
+    # A copied run can have different local paths. Never attach a delta to an
+    # unrelated base just because a directory with the right name exists.
+    source = Path(profile["sft_checkpoint"])
+    for sft in (root / "sft" / source.name, source):
+        if (sft / "adapter_config.json").is_file() and (sft / "adapter_model.safetensors").is_file():
+            if sft_weights(sft) == profile["sft_identity"]:
+                if model_identity(Path(model_path))["sha256"] != profile["base_model"]["sha256"]:
+                    raise ValueError("Wrong base model for SFT adapter")
+                return model_path, str(sft)
+    raise ValueError(f"GRPO adapter {adapter} requires verified SFT merged weights or {source}.")
 
 
 def load_generator(model_path, adapter, image_tokens, max_new_tokens, batch_size=1):

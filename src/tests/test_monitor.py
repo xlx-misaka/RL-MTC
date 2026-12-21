@@ -16,7 +16,7 @@ from swift.trainers.patcher import PrinterCallbackNew
 from transformers import Trainer, TrainingArguments
 
 from src.train.checkpoint import RESUME_FILES, latest_saved
-from src.train.refocus_plugin import TrainingMonitor
+from src.train.refocus_plugin import ReFocusReward, TrainingMonitor
 
 
 class TrackingFailures(TestCase):
@@ -41,6 +41,26 @@ class TrackingFailures(TestCase):
                 self.assertEqual(saved["run_id"], summary["run_id"])
                 self.assertEqual(Path(saved["swanlab_dir"]), history.parent)
             return summary
+
+    def test_group_logging(self):
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {"SWANLAB_MODE": "disabled"}):
+            scorer = ReFocusReward()
+            monitor = TrainingMonitor(None, SimpleNamespace(reward_funcs=[scorer], accelerator=None))
+            args = SimpleNamespace(output_dir=tmp)
+            state = SimpleNamespace(is_world_process_zero=True, global_step=0, max_steps=2)
+            monitor.on_train_begin(args, state, None, model=torch.nn.Linear(1, 1))
+            edit = {"action": "box", "region_ids": ["X1"], "images": [b"excluded"]}
+            for step, answers in enumerate((["1", "0"], ["1", "1"]), 1):
+                scorer(answers, ["1", "1"], rollout_infos=[{}, edit], record_id=["a", "a"])
+                state.global_step = step
+                monitor.on_log(args, state, None, logs={"loss": 0.1})
+            monitor.on_train_end(args, state, None)
+            groups = [json.loads(line) for line in (Path(tmp) / "trajectories.jsonl").read_text().splitlines()]
+            self.assertEqual([g["step"] for g in groups], [1, 2])
+            self.assertEqual(groups[0]["samples"][1]["ids"], ["X1"])
+            self.assertEqual(monitor.summary["overall_effective_rate"], 0.5)
+            self.assertEqual(monitor.summary["overall_paired_gain"], -0.5)
+            self.assertFalse(scorer.groups)
 
     def test_save_notifies_volume(self):
         job = "f" * 32

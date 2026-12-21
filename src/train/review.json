@@ -1,0 +1,37 @@
+{
+  "chart_train-2894": {
+    "image": "images/81e499c917abfc312f44e195847797665be64440c77c68fc8dc974e2ce404787.png",
+    "question": "<image>How many married people lived in Canada in 2020?",
+    "original": "1637131",
+    "corrected": null,
+    "reason": "题目未指定年龄段，标签只对应 55–59 岁。"
+  },
+  "chart_train-9462": {
+    "image": "images/41f7f69eb9e5cd568e6f47f478258db3f1e3c8bd274a82f9d7e4e55c9ad87527.png",
+    "question": "<image>What was the amount of foreign direct investments in Canada in 2019?",
+    "original": "973.89",
+    "corrected": null,
+    "reason": "柱图未标明两位小数，无法可靠确定精确值。"
+  },
+  "chart_train-11103": {
+    "image": "images/440c6f7be467e5019afa3c0bfb04ff1730c4e0de8d69d67552d2acc70d415453.png",
+    "question": "<image>How much did buses operating costs amount to in 2014/15?",
+    "original": "3808",
+    "corrected": "3836",
+    "reason": "2014/15 对应 3836，3808 对应 2016/17。"
+  },
+  "chart_train-11985": {
+    "image": "images/8d662dea052552a1189ea6be3d8f7eb98a9a4696c67279cff686d1fe65ea2f53.png",
+    "question": "<image>What was the amount of road transport infrastructure investments in Sweden in 2005?",
+    "original": "1297.94",
+    "corrected": null,
+    "reason": "柱图未标明两位小数，无法可靠确定精确值。"
+  },
+  "chart_train-5944": {
+    "image": "images/6d571b4b6e7ff51ddefe4ea9b5b8866e5d0d4044b29cda11d6c4a46e515f7bdf.png",
+    "question": "<image>What Year has the median number of Facebook users in the Philippines from 2017 to 2019?",
+    "original": "2019",
+    "corrected": "2018",
+    "reason": "65.5, 72.38, 72.5 的中位数对应 2018 年。"
+  }
+}

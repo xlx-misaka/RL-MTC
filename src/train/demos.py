@@ -16,6 +16,7 @@ from src.train.vtool import (
     prompt,
     question_text,
     regions,
+    reviewed_rows,
     reward,
 )
 
@@ -95,15 +96,14 @@ def build(data, dest, smoke=False):
         for split in ("chart_val", "chart_test", "table_test")
         for line in (data / f"{split}.jsonl").read_text().splitlines()
     }
-    for line in (data / "pilot_5000.jsonl").read_text().splitlines():
-        r = json.loads(line)
+    dest.mkdir(parents=True, exist_ok=True)
+    for r in reviewed_rows(data / "pilot_5000.jsonl", dest / "sft.review.json"):
         if r["images"][0] in held:
             raise ValueError(f"Training image in evaluation split: {r['id']}")
         choice = action(r)
         if choice:
             tool, ids = choice
             pool[tool].append((r, ids))
-    dest.mkdir(parents=True, exist_ok=True)
     used = set()
     demos = []
     counts = Counter()

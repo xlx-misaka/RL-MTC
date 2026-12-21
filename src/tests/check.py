@@ -11,14 +11,18 @@ from tempfile import TemporaryDirectory
 from PIL import Image
 
 from src.train.demos import action, build
-from src.train.vtool import apply_edit, parse, prompt, regions, reward
+from src.train.vtool import apply_edit, parse, prompt, regions, reviewed_rows, reward
 
 
 def check_demos(data):
     pool = {
         row["id"]: row
-        for row in map(json.loads, (data / "pilot_5000.jsonl").read_text().splitlines())
+        for row in reviewed_rows(data / "pilot_5000.jsonl")
     }
+    assert len(pool) == 4997
+    assert pool["chart_train-11103"]["solution"] == "3836"
+    assert pool["chart_train-5944"]["solution"] == "2018"
+    assert not pool.keys() & {"chart_train-2894", "chart_train-9462", "chart_train-11985"}
     with TemporaryDirectory() as folder:
         dest = Path(folder)
         assert build(data, dest, smoke=True) == 32

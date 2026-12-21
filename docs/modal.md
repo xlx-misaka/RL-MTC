@@ -69,6 +69,20 @@ opts=(--gpu L40S)
 "${cli[@]}" run --detach -m src.modal_app --task train --stage full "${opts[@]}"
 ```
 
+效果对比建议从头运行 pilot，使用同一批 `chart_val` 样本比较 SFT 末步和 GRPO 各检查点。
+验证 pilot 时默认遍历所有已保存的检查点，full 默认选取 100 的倍数和末步。可用 `--interval` 自定义间隔。
+初筛后用全部 813 题复核。新配置每步生成 64 条轨迹，需要重测耗时。
+
+如要固定旧 SFT 做对照，可选择以下命令。它只导入训练完成的 SFT 权重，
+不会重新学习修正后的示范，也不会恢复旧优化器。请替换为实际目录并保留上级 `profile.json`。
+
+```bash
+"${cli[@]}" run --detach -m src.modal_app --task train --stage pilot "${opts[@]}" \
+  --memory 40 --init-from-sft /vol/outputs/pilot/实际运行目录/sft/checkpoint-63
+```
+
+本地启动器同样接受 `--init-from-sft`。它和 `--resume` 互斥，后者仅用于训练配置和数据版本一致的断点。
+
 ## SwanLab 同步与补传
 
 在线模式将 SDK 的批量发送间隔设为 15 秒。每个阶段初始化成功后，

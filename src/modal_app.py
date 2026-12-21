@@ -297,6 +297,7 @@ def train_job(
     memory: int = 0,
     image_tokens: int = 0,
     resume: str = "",
+    init_from_sft: str = "",
     swanlab_mode: str = "offline",
     swanlab_project: str = "RL-MTC",
     swanlab_name: str = "",
@@ -321,6 +322,8 @@ def train_job(
         env["SWANLAB_EXPERIMENT_NAME"] = swanlab_name
     if image_tokens > 0:
         env["IMAGE_MAX_TOKEN_NUM"] = str(image_tokens)
+    if init_from_sft:
+        env["INIT_FROM_SFT"] = init_from_sft
     if resume:
         env["RESUME"] = resume
     cmd = build_train_cmd(stage, model, memory=memory)
@@ -340,7 +343,7 @@ def train_job(
 def eval_job(
     reader: str = "",
     validation_run: str = "",
-    interval: int = 100,
+    interval: int = 0,
     model: str = "4b",
     adapter: str = "",
     split: str = "chart_val",
@@ -405,7 +408,7 @@ def _with_runtime(fn, gpu: str, swanlab_secret: str = "", hf_secret: str = ""):
 def main(
     task: str = "preflight",
     run_dir: str = "",
-    interval: int = 100,
+    interval: int = 0,
     gpu: str = "L40S",
     memory: int = 0,
     models: str = "4b",
@@ -423,6 +426,7 @@ def main(
     batch_size: int = 4,
     max_new_tokens: int = 512,
     resume: str = "",
+    init_from_sft: str = "",
     resume_eval: bool = False,
     out: str = "",
     swanlab_mode: str = "auto",
@@ -441,6 +445,8 @@ def main(
     elif task == "preflight":
         _with_runtime(preflight_job, gpu=gpu, hf_secret=hf_secret).remote(model=model)
     elif task == "train":
+        if resume and init_from_sft:
+            raise ValueError("Choose --resume or --init-from-sft")
         check_planner_path(resolve_model_dir(model))
         swanlab_mode = resolve_swanlab_mode(swanlab_mode, swanlab_secret)
         if memory and str(memory) not in TRAINING_CONFIG["hardware"]:
@@ -459,6 +465,7 @@ def main(
             memory=memory,
             image_tokens=image_tokens,
             resume=resume,
+            init_from_sft=init_from_sft,
             swanlab_mode=swanlab_mode,
             swanlab_project=swanlab_project,
             swanlab_name=swanlab_name,

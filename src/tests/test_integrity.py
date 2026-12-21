@@ -113,5 +113,9 @@ class Integrity(TestCase):
 
             with patch("src.evaluation.validate.subprocess.run", side_effect=fake_eval):
                 report = validate(root, root, root)
+                (root / "profile.json").write_text('{"image_tokens":768,"stage":"pilot"}')
+                pilot = validate(root, root, root)
+            self.assertEqual([r["step"] for r in pilot["scores"]], [50, 100, 200, 225])
+            self.assertEqual(pilot["best"]["step"], 50)
             self.assertEqual(report["best"]["step"], 200)
             self.assertEqual([r["step"] for r in report["scores"]], [100, 200, 225])

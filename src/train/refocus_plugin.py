@@ -4,7 +4,8 @@ import base64
 import io
 import json
 import sys
-from collections import Counter
+from collections import defaultdict
+from statistics import mean
 from pathlib import Path
 
 from PIL import Image
@@ -84,6 +85,7 @@ class ReFocusTurn(MultiTurnScheduler):
             "rollout_infos": {
                 "images": list(infer_request.images),
                 "action": call["tool"],
+                "region_ids": call["ids"],
             },
         }
 
@@ -91,43 +93,16 @@ class ReFocusTurn(MultiTurnScheduler):
 class ReFocusReward(ORM):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.tool_counts = Counter()
+        self.groups = []
+
+    def pop_trajectories(self):
+        groups, self.groups = self.groups, []
+        return groups
 
     def pop_tool_metrics(self, accelerator):
-        import torch
-
-        keys = (
-            "box",
-            "highlight",
-            "keep",
-            "invalid",
-            "direct",
-            "edited_hits",
-            "direct_hits",
-        )
-        counts = torch.tensor(
-            [self.tool_counts[k] for k in keys], device=accelerator.device
-        )
-        data = dict(
-            zip(keys, accelerator.reduce(counts, reduction="sum").tolist(), strict=True)
-        )
-        self.tool_counts.clear()
-        edited = sum(data[k] for k in ("box", "highlight", "keep"))
-        attempts = edited + data["invalid"]
-        total = attempts + data["direct"]
-        if not total:
-            return {}
-        metrics = {
-            f"tool/{k}_rate": data[k] / total
-            for k in ("box", "highlight", "keep", "invalid")
-        }
-        if attempts:
-            metrics["tool/valid_rate"] = edited / attempts
-        if edited:
-            metrics["tool/edited_accuracy"] = data["edited_hits"] / edited
-        if data["direct"]:
-            metrics["tool/direct_accuracy"] = data["direct_hits"] / data["direct"]
-        return metrics
+        # The launcher enforces single-GPU generation with whole prompt groups.
+        groups = self.pop_trajectories()
+        return group_metrics(groups)
 
     def __call__(self, completions=None, solution=None, **kwargs):
         if completions is None or solution is None:
@@ -137,19 +112,65 @@ class ReFocusReward(ORM):
             for text, gt in zip(completions, solution, strict=True)
         ]
 
-        infos = kwargs.get("rollout_infos")
-        if infos is not None:
-            for info, text, score in zip(infos, completions, scores, strict=True):
-                action = (info or {}).get("action")
-                if action in ("box", "highlight", "keep"):
-                    self.tool_counts[action] += 1
-                    self.tool_counts["edited_hits"] += int(score)
-                elif '"tool"' in _extract_text(text):
-                    self.tool_counts["invalid"] += 1
-                else:
-                    self.tool_counts["direct"] += 1
-                    self.tool_counts["direct_hits"] += int(score)
+        # Capture scored samples before Swift truncates its completion log to
+        # generation_batch_size. Never retain image bytes or GPU tensors here.
+        batches = defaultdict(list)
+        empty = [None] * len(scores)
+        rows = zip(
+            kwargs.get("record_id") or empty, kwargs.get("prompt_id") or empty,
+            kwargs.get("rollout_infos") or empty, completions, solution, scores,
+            strict=True,
+        )
+        for record_id, prompt_id, info, text, gold, score in rows:
+            info = info or {}
+            response = _extract_text(text)
+            action = info.get("action") or ('invalid' if '"tool"' in response else 'direct')
+            batches[record_id, prompt_id].append({
+                "record_id": record_id, "action": action,
+                "ids": info.get("region_ids", []), "completion": response,
+                "solution": gold, "reward": score,
+            })
+        self.groups.extend(batches.values())
         return scores
+
+
+def group_metrics(groups):
+    if not groups:
+        return {}
+    samples = [item for group in groups for item in group]
+    tools = ("box", "highlight", "keep")
+    edits = [x for x in samples if x["action"] in tools]
+    counts = [sum(x["reward"] for x in group) for group in groups]
+    mixed = sum(0 < n < len(group) for n, group in zip(counts, groups))
+    metrics = {
+        "group/count": len(groups),
+        "group/effective_count": mixed,
+        "group/effective_rate": mixed / len(groups),
+        "group/all_correct_rate": mean(n == len(g) for n, g in zip(counts, groups)),
+        "group/all_wrong_rate": mean(n == 0 for n in counts),
+    }
+    for action in (*tools, "invalid", "direct"):
+        selected = [x for x in samples if x["action"] == action]
+        metrics[f"tool/{action}_rate"] = len(selected) / len(samples)
+        if selected and action != "invalid":
+            metrics[f"tool/{action}_accuracy"] = mean(x["reward"] for x in selected)
+    attempts = len(edits) + sum(x["action"] == "invalid" for x in samples)
+    if attempts:
+        metrics["tool/valid_rate"] = len(edits) / attempts
+    if edits:
+        metrics["tool/edited_accuracy"] = mean(x["reward"] for x in edits)
+    gains = []
+    for group in groups:
+        direct = [x["reward"] for x in group if x["action"] == "direct"]
+        edited = [x["reward"] for x in group if x["action"] in tools]
+        if direct and edited:
+            gains.append(mean(edited) - mean(direct))
+    metrics["tool/paired_count"] = len(gains)
+    if gains:
+        metrics["tool/paired_gain"] = mean(gains)
+        metrics["tool/help_rate"] = mean(g > 0 for g in gains)
+        metrics["tool/harm_rate"] = mean(g < 0 for g in gains)
+    return metrics
 
 
 multi_turns["refocus_one_edit"] = ReFocusTurn

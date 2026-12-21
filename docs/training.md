@@ -53,7 +53,7 @@ uv run --locked python -m src.train.demos
 | --- | --- | ---: | --- |
 | `smoke` | 32 / 2 | 4 | 检查工具交互、两阶段交接和保存 |
 | `pilot` | 最多 1,000 / 63 | 50 | 测显存和耗时 |
-| `full` | 最多 1,000 / 63 | 625 | 在 5,000 条训练题上正式训练 |
+| `full` | 最多 1,000 / 63 | 625 | 在复核后的 4,997 条训练题上正式训练 |
 
 [训练配置](../src/train/profiles.json) 由三个规模共用。默认使用首张可见卡，按检测到的显存自动选档。
 用 `--gpus 1` 选择第二张卡，`--memory 40` 可手动降档。无 GPU 时可以预览两阶段命令。
@@ -70,7 +70,7 @@ uv run --no-project --python 3.11 bash src/train/run.sh smoke --dry-run
 | GRPO 生成引擎 | Transformers | Transformers |
 | 每题采样数 / 生成批量 | 8 / 8 | 8 / 8 |
 | 每卡微批量 | 1 | 1 |
-| SFT / GRPO 梯度累积 | 16 / 32 | 16 / 32 |
+| SFT / GRPO 梯度累积 | 16 / 64 | 16 / 64 |
 
 两档均使用 BF16、梯度检查点、冻结视觉编码器与连接层。语言层线性投影使用 LoRA，
 rank 32、alpha 64、dropout 0。两阶段均设 warmup 比例 0.03、梯度裁剪 1.0、种子 42。
@@ -94,12 +94,21 @@ SFT 完成后会自动将 SFT LoRA 合并到基座（输出至 `sft/merged/`，�
 原理见 [GRPO 如何接续 SFT](architecture.md#grpo-如何接续-sft)。
 
 - 学习率 `5e-6`，KL 系数 `0.005`，温度 `1.1`，top-p `0.95`，每轮最多生成 512 token。
-- 每次更新约 4 题 × 8 条轨迹，共 32 条。正式训练 625 步，约 20,000 条轨迹。
+- pilot 和 full 每次更新采样 8 组 × 8 条轨迹。pilot 共 3,200 条，full 共 40,000 条。
+  full 的 5,000 个题位约为一轮训练，可能有重复。相对累积 32 的版本，生成预算翻倍。
+  smoke 保持累积 32，每次更新 4 组。
 - 按现有 `refocus_match` 匹配最终答案，正确得 1 分，否则得 0 分。直答与编辑同分。
   监控非法请求和定位质量，不单独奖励调用次数。
-- full 每 50 步以及最后一步保存检查点，保留最近 12 个。SFT 适配器与 `sft/merged/` 单独保留。
-  评测 GRPO 适配器时，`src/evaluation/single.py` 会自动读取 `profile.json` 定位 `sft/merged/`（缺失时回退加载 `sft_checkpoint`）。
-  记录 SFT 父检查点摘要，续训时校验来源。
+- pilot 每 10 步、full 每 50 步及最后一步保存检查点，保留最近 13 个。SFT 适配器与 `sft/merged/` 单独保留。
+  下载 GRPO 检查点时保留内部的 `model_manifest.json`，并同步同级阶段目录下的
+  `sft/merged/`（含隐藏文件 `.merged.json`），或准备原基座和对应的 `sft/checkpoint-N/`。
+  评测先核对合并模型的来源和文件大小，缺失时校验基座及 SFT 适配器摘要并重新合并。
+
+每次记录训练指标时，`grpo/trajectories.jsonl` 按题组保存样本 ID、动作、选区、最终回复和奖励。
+`group/effective_rate` 是同组既有正确也有错误答案的比例。`tool/paired_gain` 只统计同题同时出现
+直答和有效编辑的组，先计算每组编辑准确率减直答准确率，再按组平均。结合 `tool/paired_count`
+解读，不能据此推断工具调用的因果效果。`summary.json` 的 `overall_effective_rate` 和
+`overall_paired_gain` 统计本次启动以来的数据，续训从新目录重新累计。
 
 ## 试跑与预算
 
@@ -200,7 +209,7 @@ uv run --locked --extra gpu swanlab sync /实际路径/swanlog/run-xxx
 | loss、kl、grad、lr | 损失、KL 散度、梯度范数、学习率 |
 | GiB、s/it、ETA | 峰值预留显存、本次启动以来平均每步耗时、预计剩余时间 |
 
-终端只展示当前步骤实际返回的字段。SwanLab 使用 `global_step` 为横轴，数值指标归入 `train/*` 和 `tool/*`。
+终端只展示当前步骤实际返回的字段。SwanLab 使用 `global_step` 为横轴，数值指标归入 `train/*`、`group/*` 和 `tool/*`。
 `src/train/monitor.py` 通过自定义回调上报指标、实验配置和摘要。
 保留 `--report_to none` 以避免重复上报和自动上传问答表格。
 逐题生成结果、图片、权重和独立评估文件保留在本地。

@@ -262,38 +262,49 @@ def test_resolve_base_and_sft():
         (legacy_dir / "profile.json").write_text(json.dumps({"phase": "grpo"}))
         assert resolve_base_and_sft("base_4b", str(legacy_ckpt)) == ("base_4b", None)
 
+        from src.train.checkpoint import (
+            merged_inventory, merged_ready, model_identity, sft_weights, write_adapter_manifest,
+        )
+        raw = root / "base"
+        raw.mkdir()
+        (raw / "model.safetensors").write_bytes(b"base")
         merged_dir = sft_dir / "merged"
         merged_dir.mkdir()
-        (merged_dir / "config.json").write_text("{}")
+        for name in ("config.json", "tokenizer.json", "preprocessor_config.json", "tokenizer_config.json"):
+            (merged_dir / name).write_text("{}")
+        (merged_dir / "model.safetensors.index.json").write_text(
+            '{"weight_map":{"x":"a.safetensors","y":"b.safetensors"}}'
+        )
+        for name in ("a.safetensors", "b.safetensors"):
+            (merged_dir / name).write_bytes(b"shard")
         (sft_ckpt / "adapter_config.json").write_text("{}")
-        grpo_dir = root / "grpo"
-        grpo_ckpt = grpo_dir / "checkpoint-50"
+        (sft_ckpt / "adapter_model.safetensors").write_bytes(b"sft")
+        expected = dict(base_model=model_identity(raw), sft_identity=sft_weights(sft_ckpt))
+        (merged_dir / ".merged.json").write_text(
+            json.dumps(dict(**expected, files=merged_inventory(merged_dir)))
+        )
+        grpo_ckpt = root / "grpo/checkpoint-50"
         grpo_ckpt.mkdir(parents=True)
-        (grpo_dir / "profile.json").write_text(
-            json.dumps(
-                {
-                    "phase": "grpo",
-                    "sft_merged": str(merged_dir),
-                    "sft_checkpoint": str(sft_ckpt),
-                }
-            )
+        (grpo_ckpt / "adapter_config.json").write_text(
+            json.dumps({"base_model_name_or_path": str(merged_dir)})
         )
-        assert resolve_base_and_sft("base_4b", str(grpo_ckpt)) == (
-            str(merged_dir),
-            None,
-        )
-        (merged_dir / "config.json").unlink()
-        assert resolve_base_and_sft("base_4b", str(grpo_ckpt)) == (
-            "base_4b",
-            str(sft_ckpt),
-        )
-        (sft_ckpt / "adapter_config.json").unlink()
-        try:
-            resolve_base_and_sft("base_4b", str(grpo_ckpt))
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("Expected ValueError when both SFT paths are absent")
+        def expect_failure():
+            try:
+                resolve_base_and_sft(str(raw), grpo_ckpt)
+            except ValueError:
+                return
+            raise AssertionError("Unverified GRPO dependencies")
+        expect_failure()
+        profile = dict(**expected, phase="grpo", sft_merged=str(merged_dir),
+                       sft_checkpoint=str(sft_ckpt), image_tokens=768)
+        write_adapter_manifest(grpo_ckpt, profile)
+        assert resolve_base_and_sft(str(raw), grpo_ckpt) == (str(merged_dir), None)
+        (merged_dir / "a.safetensors").write_bytes(b"x")
+        assert not merged_ready(merged_dir, expected)
+        (merged_dir / "a.safetensors").unlink()
+        assert resolve_base_and_sft(str(raw), grpo_ckpt) == (str(raw), str(sft_ckpt))
+        (sft_ckpt / "adapter_model.safetensors").write_bytes(b"wrong")
+        expect_failure()
 
 
 def main():

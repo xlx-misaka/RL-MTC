@@ -5,13 +5,12 @@ import json
 from pathlib import Path
 
 from src.train import vtool
+from src.train.checkpoint import adapter_profile
 
 
 def image_budget(tokens, adapter):
     if tokens is None and adapter:
-        profile = Path(adapter).parent / "profile.json"
-        if profile.is_file():
-            tokens = json.loads(profile.read_text(encoding="utf-8")).get("image_tokens")
+        tokens = adapter_profile(adapter).get("image_tokens")
     if tokens is not None and tokens < 1:
         raise ValueError("--image-tokens must be positive")
     return tokens if tokens is not None else 896
@@ -31,6 +30,10 @@ def prepare(args, manifest):
         for k, v in vars(args).items()
         if k not in ("resume", "out")
     }
+    if args.adapter:
+        dependency = adapter_profile(args.adapter).get("sft_identity")
+        if dependency:
+            config["sft_identity"] = dependency
     config["split_sha256"] = hashlib.sha256(raw).hexdigest()
     config["tools_sha256"] = hashlib.sha256(
         Path(vtool.__file__).read_bytes()

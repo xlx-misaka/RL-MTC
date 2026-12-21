@@ -26,7 +26,10 @@ def checkpoints(run, interval):
             yield int(step), path
 
 
-def validate(run, model, data, interval=100, limit=64, batch_size=1):
+def validate(run, model, data, interval=0, limit=64, batch_size=1):
+    profile = json.loads((run / "profile.json").read_text(encoding="utf-8"))
+    if interval == 0:
+        interval = 1 if profile.get("stage") == "pilot" else 100
     if min(interval, batch_size) < 1 or limit < 0:
         raise ValueError("Expected positive interval, batch size and nonnegative limit")
     available = sorted(checkpoints(run, interval))
@@ -34,7 +37,6 @@ def validate(run, model, data, interval=100, limit=64, batch_size=1):
         raise ValueError(
             "No eligible saved adapters. Pass the run directory and check --interval."
         )
-    profile = json.loads((run / "profile.json").read_text(encoding="utf-8"))
     if "base_model" in profile and model_identity(model) != profile["base_model"]:
         raise ValueError("Base model differs from training")
     output = run / "validation" / f"chart_val-{limit or 'all'}"
@@ -101,7 +103,7 @@ if __name__ == "__main__":
     cli.add_argument("--run", type=Path, required=True)
     cli.add_argument("--model", type=Path, default=Path(PLANNER))
     cli.add_argument("--data", type=Path, default=Path("data/vtool"))
-    cli.add_argument("--interval", type=int, default=100)
+    cli.add_argument("--interval", type=int, default=0, help="0 selects all pilot saves or every 100 steps for full")
     cli.add_argument("--limit", type=int, default=64)
     cli.add_argument("--batch-size", type=int, default=1)
     validate(**vars(cli.parse_args()))

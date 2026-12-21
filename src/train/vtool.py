@@ -243,15 +243,35 @@ def reward(text, gold):
     return float(normalized(pred) == normalized(gold_str))
 
 
+def reviewed_rows(source, report=None):
+    """Apply audited changes only to exact training examples, never evaluation rows."""
+    review = json.loads(Path(__file__).with_name("review.json").read_bytes())
+    training = source.stem in {"pilot_5000", "smoke_32"}
+    changes = {}
+    with source.open(encoding="utf-8") as stream:
+        for line in stream:
+            row = json.loads(line)
+            rule = review.get(row["id"]) if training else None
+            if rule:
+                if (row["images"][0], row["messages"][0]["content"], row["solution"]) != (
+                    rule["image"], rule["question"], rule["original"]
+                ):
+                    raise ValueError(f"Stale training correction for {row['id']}")
+                changes[row["id"]] = rule
+                if rule["corrected"] is None:
+                    continue
+                row["solution"] = rule["corrected"]
+            yield row
+    if report:
+        report.write_text(json.dumps(changes, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def convert(folder, split, dest):
     counts = {"rows": 0, "no_boxes": 0, "max_prompt_chars": 0}
     dest.parent.mkdir(exist_ok=True, parents=True)
-    with (
-        (folder / (split + ".jsonl")).open(encoding="utf-8") as src,
-        dest.open("w", encoding="utf-8") as dst,
-    ):
-        for line in src:
-            r = json.loads(line)
+    source = folder / (split + ".jsonl")
+    with dest.open("w", encoding="utf-8") as dst:
+        for r in reviewed_rows(source, dest.with_suffix(".review.json")):
             path = (folder / r["images"][0]).resolve(strict=True)
             boxes = regions(r)
             with Image.open(path) as im:

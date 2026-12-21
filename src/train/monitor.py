@@ -146,18 +146,40 @@ class TrainingMonitor(TrainerCallback):
                 json.dumps(self.summary, indent=2) + "\n", encoding="utf-8"
             )
         emit("READY", f"step {state.global_step}/{state.max_steps} | {self.output}")
+        self.effective_groups = 0
+        self.total_groups = 0
+        self.paired_groups = 0
+        self.paired_gain_sum = 0.0
         self.start_time = time.time()
 
     def on_log(self, args, state, control, logs=None, **kwargs):
         if not logs:
             return
         row = dict(logs)
-        # Reduce once per log across workers, before rank-zero-only I/O.
-        for fn in getattr(self.trainer, "reward_funcs", []):
-            if hasattr(fn, "pop_tool_metrics"):
-                row.update(fn.pop_tool_metrics(self.trainer.accelerator))
         if not state.is_world_process_zero:
             return
+        for fn in getattr(self.trainer, "reward_funcs", []):
+            if hasattr(fn, "pop_tool_metrics"):
+                groups = getattr(fn, "groups", [])
+                if groups:
+                    with (self.output / "trajectories.jsonl").open("a", encoding="utf-8") as log:
+                        for index, group in enumerate(groups):
+                            item = {"step": state.global_step, "group": index, "samples": group}
+                            print(json.dumps(item, ensure_ascii=False), file=log)
+                row.update(fn.pop_tool_metrics(self.trainer.accelerator))
+        if "group/count" in row:
+            self.total_groups += row["group/count"]
+            self.effective_groups += row["group/effective_count"]
+            elapsed = max(time.time() - self.start_time, 1e-6)
+            row["group/effective_per_hour"] = 3600 * self.effective_groups / elapsed
+            self.summary["total_groups"] = self.total_groups
+            self.summary["effective_groups"] = self.effective_groups
+            self.summary["overall_effective_rate"] = self.effective_groups / self.total_groups
+            self.paired_groups += row["tool/paired_count"]
+            self.paired_gain_sum += row.get("tool/paired_gain", 0) * row["tool/paired_count"]
+            self.summary["paired_groups"] = self.paired_groups
+            if self.paired_groups:
+                self.summary["overall_paired_gain"] = self.paired_gain_sum / self.paired_groups
         # Exactly one extra turn per successful edit in refocus_one_edit.
         if row.get("num_turns") is not None:
             row["tool_rate"] = row["num_turns"] - 1
@@ -176,7 +198,7 @@ class TrainingMonitor(TrainerCallback):
             try:
                 self.run.log(
                     {
-                        k if k.startswith("tool/") else f"train/{k}": v
+                        k if k.startswith(("tool/", "group/")) else f"train/{k}": v
                         for k, v in metrics.items()
                         if k not in invalid
                     },
@@ -192,9 +214,10 @@ class TrainingMonitor(TrainerCallback):
     def on_save(self, args, state, control, **kwargs):
         if state.is_world_process_zero:
             folder = self.output / f"checkpoint-{state.global_step}"
-            if os.getenv("RLMTC_JOB_ID"):
-                from src.train.checkpoint import mark_saved
+            from src.train.checkpoint import mark_saved, write_adapter_manifest
 
+            write_adapter_manifest(folder, json.loads((self.output / "profile.json").read_bytes()))
+            if os.getenv("RLMTC_JOB_ID"):
                 mark_saved(folder)
                 if signal := os.getenv("RLMTC_COMMIT_FILE"):
                     Path(signal).touch()

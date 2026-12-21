@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,8 +20,11 @@ from src.weights import PLANNER, check_planner_path
 from src.train.checkpoint import (
     fingerprint,
     latest_saved,
+    merged_inventory,
+    merged_ready,
     model_identity,
     record_settings,
+    sft_weights,
     validate_resume,
 )
 
@@ -93,6 +97,8 @@ def plan(stage, tier, model, run, phase, examples=1000):
         args["save_steps"] = math.ceil(steps / 2)
     else:
         args.update(max_steps=steps, save_steps=save)
+        if stage == "smoke":
+            args["gradient_accumulation_steps"] = 32
     args.update(
         model=model,
         external_plugins=ROOT / "src/train/refocus_plugin.py",
@@ -140,10 +146,7 @@ def adapter_identity(path, step):
         or not weights.stat().st_size
     ):
         raise ValueError(f"Invalid SFT checkpoint: {path}")
-    return {
-        "weights": fingerprint(weights),
-        "config": fingerprint(path / "adapter_config.json"),
-    }
+    return sft_weights(path)
 
 
 def experiment_name(run, stage, phase):
@@ -154,7 +157,7 @@ def experiment_name(run, stage, phase):
     return f"{stage}-4b-{phase}-{run.name.rsplit('-', 1)[-1]}"
 
 
-def create_run(base, tier, job, resume):
+def create_run(base, tier, job, resume, init_from_sft=None):
     now = datetime.now(timezone(timedelta(hours=8)))
     label = os.getenv("SWANLAB_EXPERIMENT_NAME", "")
     tag = re.sub(r"[^\w-]+", "-", label)[:32].strip("-_")
@@ -170,6 +173,7 @@ def create_run(base, tier, job, resume):
         "memory_tier": int(tier),
         "job_id": job or None,
         "resume_from": str(resume) if resume else None,
+        "init_from_sft": str(init_from_sft) if init_from_sft else None,
         "experiment_names": {
             phase: experiment_name(run, base.name, phase) for phase in ("sft", "grpo")
         },
@@ -182,23 +186,18 @@ def create_run(base, tier, job, resume):
 
 def merge_sft(base_model, adapter, target, expected):
     target = Path(target)
-    marker = target / ".merged.json"
-    if marker.is_file() and (target / "config.json").is_file():
-        try:
-            if json.loads(marker.read_text(encoding="utf-8")) == expected:
-                print(f"[MERGE] reusing | {target}", flush=True)
-                return
-        except (OSError, ValueError):
-            pass
+    if target.name != "merged" or target.parent.name != "sft" or target.is_symlink():
+        raise ValueError(f"Unexpected SFT merge destination: {target}")
+    if merged_ready(target, expected):
+        print(f"[MERGE] reusing | {target}", flush=True)
+        return
     import torch
     from peft import PeftModel
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
     print(f"[MERGE] {adapter} -> {target}", flush=True)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.parent / f".merge-{os.getpid()}"
-    if tmp.exists():
-        shutil.rmtree(tmp)
+    tmp = Path(tempfile.mkdtemp(prefix=".merge-", dir=target.parent))
     try:
         base = Qwen3VLForConditionalGeneration.from_pretrained(
             base_model, dtype=torch.bfloat16, device_map="cpu"
@@ -210,11 +209,18 @@ def merge_sft(base_model, adapter, target, expected):
         if gen_cfg.is_file() and not (tmp / "generation_config.json").is_file():
             shutil.copy2(gen_cfg, tmp / "generation_config.json")
         (tmp / ".merged.json").write_text(
-            json.dumps(expected, indent=2) + "\n", encoding="utf-8"
+            json.dumps({**expected, "files": merged_inventory(tmp)}, indent=2) + "\n", encoding="utf-8"
         )
+        # Never delete an existing directory supplied by checkpoint metadata.
+        backup = target.with_name(f".invalid-merged-{uuid.uuid4().hex}")
         if target.exists():
-            shutil.rmtree(target)
-        tmp.replace(target)
+            target.rename(backup)
+        try:
+            tmp.rename(target)
+        except OSError:
+            if backup.exists() and not target.exists():
+                backup.rename(target)
+            raise
         del merged, base
         gc.collect()
         if signal := os.getenv("RLMTC_COMMIT_FILE"):
@@ -238,6 +244,7 @@ def launch(phase, args, meta, preview):
         RLMTC_RANK=str(args["lora_rank"]),
         RLMTC_ALPHA=str(args["lora_alpha"]),
     )
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(ROOT), env.get("PYTHONPATH"))))
     env.pop("NPROC_PER_NODE", None)
     env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     if preview:
@@ -260,12 +267,12 @@ def launch(phase, args, meta, preview):
     subprocess.run(cmd, env=env, check=True)
 
 
-def prepare_data(data, prepared, split, smoke):
+def prepare_data(data, prepared, split, smoke, imported_examples=None):
     from src.train.demos import build
     from src.train.vtool import convert
 
     if smoke or os.getenv("RLMTC_STAGE_IMAGES") != "1":
-        examples = build(data, prepared, smoke)
+        examples = imported_examples or build(data, prepared, smoke)
         convert(data, split, prepared / "grpo.jsonl")
         return examples
 
@@ -297,10 +304,10 @@ def prepare_data(data, prepared, split, smoke):
                     elapsed = time.monotonic() - started
                     print(f"[DATA ] {i}/{len(images)} | {elapsed:.1f}s", flush=True)
 
-        examples = build(local, prepared, smoke)
+        examples = imported_examples or build(local, prepared, smoke)
         convert(local, split, prepared / "grpo.jsonl")
         # Persist only original Volume paths, never temporary container paths.
-        for phase in ("sft", "grpo"):
+        for phase in (("grpo",) if imported_examples else ("sft", "grpo")):
             path = prepared / f"{phase}.jsonl"
             rows = path.read_text(encoding="utf-8").splitlines()
             with path.open("w", encoding="utf-8") as out:
@@ -311,7 +318,9 @@ def prepare_data(data, prepared, split, smoke):
         return examples
 
 
-def pipeline(stage, tier, model, run, data, resume=None, preview=False):
+def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_from_sft=None):
+    if resume and init_from_sft:
+        raise ValueError("Choose --resume or --init-from-sft")
     check_model(model, preview)
     split = CONFIG["stages"][stage][0]
     prepared = run / "prepared"
@@ -343,20 +352,37 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False):
                 for k, v in profile.items()
                 if k.endswith("_sha256") or k == "base_model"
             }
+    # A new GRPO experiment imports weights only. Actual resumes still validate
+    # the entire GRPO configuration and the same immutable SFT parent.
+    if phase == "grpo" and profile.get("init_from_sft"):
+        init_from_sft = Path(profile["sft_checkpoint"])
+    imported = None
+    if init_from_sft:
+        imported = json.loads((init_from_sft.parent / "profile.json").read_bytes())
+        if imported.get("phase") != "sft" or init_from_sft.name != f"checkpoint-{imported['steps']}":
+            raise ValueError("--init-from-sft requires a completed SFT checkpoint")
+        examples = imported["sft_examples"]
+        import_identity = adapter_identity(init_from_sft, imported["steps"])
+        if preview:
+            identity["base_model"] = imported["base_model"]
     if not preview:
-        examples = prepare_data(data, prepared, split, stage == "smoke")
+        base_id = model_identity(model)
+        if imported and imported["base_model"]["sha256"] != base_id["sha256"]:
+            raise ValueError("Imported SFT base model differs from training model")
+        examples = prepare_data(data, prepared, split, stage == "smoke", examples if imported else None)
         identity = {
-            "base_model": model_identity(model),
+            "base_model": base_id,
             "data_sha256": fingerprint(data / f"{split}.jsonl"),
+            "review_sha256": fingerprint(ROOT / "src/train/review.json"),
             "tools_sha256": fingerprint(ROOT / "src/train/vtool.py"),
             "demo_code_sha256": fingerprint(ROOT / "src/train/demos.py"),
-            "demo_sha256": fingerprint(prepared / "manifest.jsonl"),
+            "demo_sha256": imported["demo_sha256"] if imported else fingerprint(prepared / "manifest.jsonl"),
             "pool_sha256": fingerprint(data / "pilot_5000.jsonl"),
         }
     sft, sm = plan(stage, tier, model, run, "sft", examples)
     grpo, gm = plan(stage, tier, model, run, "grpo", examples)
     sm.update(identity)
-    gm.update(identity, sft_training=sm["training"])
+    gm.update(identity, sft_training=imported["training"] if imported else sm["training"])
     parent = sft["output_dir"] / f"checkpoint-{sm['steps']}"
     merged = parent.parent / "merged"
     if resume:
@@ -374,17 +400,20 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False):
                 merged = parent.parent / "merged"
             else:
                 sft["resume_from_checkpoint"] = resume
-    if phase != "grpo" and parent != resume:
+    if imported:
+        parent = init_from_sft
+        gm["init_from_sft"] = True
+    if not imported and phase != "grpo" and parent != resume:
         launch("sft", sft, sm, preview)
-    if not preview or phase == "grpo":
-        validate_resume(parent, sm)
+    if not preview or phase == "grpo" or imported:
+        if not imported:
+            validate_resume(parent, sm)
         gm.update(
             sft_checkpoint=str(parent),
             sft_merged=str(merged),
-            sft_identity=adapter_identity(parent, sm["steps"]),
+            sft_identity=import_identity if imported else adapter_identity(parent, sm["steps"]),
         )
     # Use the merged SFT model as both GRPO policy base and KL reference (step-0 KL=0).
-    grpo["model"] = merged
     if phase == "grpo":
         validate_resume(resume, gm)
         grpo["resume_from_checkpoint"] = resume
@@ -392,12 +421,13 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False):
         print(f"[MERGE] {parent} -> {merged}", flush=True)
     else:
         print(f"[SFT  ] verified | {parent}", flush=True)
-        merge_sft(
-            model,
-            parent,
-            merged,
-            {"base_model": identity["base_model"], "sft_identity": gm["sft_identity"]},
-        )
+        expected = {"base_model": gm["base_model"], "sft_identity": gm["sft_identity"]}
+        # Keep prior runs read-only, including completed SFT handoffs.
+        if merged != run / "sft/merged" and not merged_ready(merged, expected):
+            merged = run / "sft/merged"
+            gm["sft_merged"] = str(merged)
+        merge_sft(model, parent, merged, expected)
+    grpo["model"] = merged
     launch("grpo", grpo, gm, preview)
 
 
@@ -414,8 +444,11 @@ def main():
     )
     parser.add_argument("--model", default=os.getenv("MODEL", PLANNER), type=Path)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--init-from-sft", type=Path, default=os.getenv("INIT_FROM_SFT"))
     parser.add_argument("--resume", type=Path, default=os.getenv("RESUME"))
     cli = parser.parse_args()
+    if cli.resume and cli.init_from_sft:
+        parser.error("Choose --resume or --init-from-sft")
     try:
         gpu = gpu_id(cli.gpus)
         os.environ["CUDA_VISIBLE_DEVICES"] = gpu
@@ -430,6 +463,7 @@ def main():
                     print("[DONE ] Final GRPO checkpoint already saved", flush=True)
                     return
                 cli.resume = saved
+                cli.init_from_sft = None
                 if cli.memory == "auto":
                     cli.memory = str(profile["memory_tier"])
         tier = available if cli.memory == "auto" else cli.memory
@@ -438,7 +472,7 @@ def main():
         if cli.dry_run:
             run = base / "preview"
         else:
-            run = create_run(base, tier, job, cli.resume)
+            run = create_run(base, tier, job, cli.resume, cli.init_from_sft)
         print(
             f"[INIT ] 4B SFT → GRPO | {cli.stage} | SwanLab={os.getenv('SWANLAB_MODE', 'disabled')} | {run}",
             flush=True,
@@ -451,6 +485,7 @@ def main():
             Path(os.getenv("DATA", "data/vtool")).resolve(),
             cli.resume.resolve() if cli.resume else None,
             cli.dry_run,
+            init_from_sft=cli.init_from_sft.resolve() if cli.init_from_sft else None,
         )
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))

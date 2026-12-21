@@ -89,6 +89,7 @@ class ModalAppHelpers(TestCase):
                 "src/train/launch.py",
                 "src/train/checkpoint.py",
                 "src/train/profiles.json",
+                "src/train/review.json",
             ):
                 self.assertFalse(module.ignore_upload(Path(name)), name)
 
