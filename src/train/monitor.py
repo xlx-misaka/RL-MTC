@@ -26,6 +26,8 @@ def format_step(step, total, logs):
         ("kl", "kl", ".4f"),
         ("grad_norm", "grad", ".3f"),
         ("learning_rate", "lr", ".2e"),
+        ("group/effective_per_hour", "effective/h", ".1f"),
+        ("gpu/peak_reserved_ratio", "reserved", ".1%"),
         ("memory(GiB)", "GiB", ".1f"),
         ("train_speed(s/it)", "s/it", ".1f"),
         ("remaining_time", "ETA", ""),
@@ -68,6 +70,13 @@ class TrainingMonitor(TrainerCallback):
             "start_step": self.start_step,
             "max_steps": state.max_steps,
         }
+        self.summary["experiment_name"] = os.getenv("SWANLAB_EXPERIMENT_NAME") or self.output.name
+        self.summary["run_name"] = self.output.parent.name
+        self.gpu_bytes = 0
+        if profile.get("gpus") == 1:
+            import torch
+            if torch.cuda.is_available():
+                self.gpu_bytes = torch.cuda.get_device_properties(0).total_memory
         mode = os.environ.get("SWANLAB_MODE", "disabled")
         model = kwargs["model"]
         total = sum(p.numel() for p in model.parameters())
@@ -113,7 +122,7 @@ class TrainingMonitor(TrainerCallback):
                     git=False, runtime=False, requirements=False
                 ),
             )
-            name = os.getenv("SWANLAB_EXPERIMENT_NAME") or self.output.name
+            name = self.summary["experiment_name"]
             options = dict(
                 project=os.environ.get("SWANLAB_PROJECT_NAME", "RL-MTC"),
                 name=name,
@@ -130,7 +139,6 @@ class TrainingMonitor(TrainerCallback):
                     break
                 except Exception as exc:
                     emit("WARN", f"SwanLab {attempt} init failed ({type(exc).__name__})")
-            self.summary["experiment_name"] = name
         if self.run is not None:
             self.summary["swanlab_mode"] = self.run.mode
             self.summary["run_id"] = self.run.id
@@ -152,6 +160,8 @@ class TrainingMonitor(TrainerCallback):
             )
         emit("READY", f"step {state.global_step}/{state.max_steps} | {self.output}")
         self.effective_groups = 0
+        self.generated_groups = 0
+        self.zero_steps = 0
         self.total_groups = 0
         self.paired_groups = 0
         self.paired_gain_sum = 0.0
@@ -177,6 +187,11 @@ class TrainingMonitor(TrainerCallback):
             self.effective_groups += row["group/effective_count"]
             elapsed = max(time.time() - self.start_time, 1e-6)
             row["group/effective_per_hour"] = 3600 * self.effective_groups / elapsed
+            self.generated_groups += row.get("group/generated_count", row["group/count"])
+            self.zero_steps += int(row["group/effective_count"] == 0)
+            row["group/zero_signal_steps"] = self.zero_steps
+            row["group/generated_per_hour"] = 3600 * self.generated_groups / elapsed
+            self.summary["generated_groups"] = self.generated_groups
             self.summary["total_groups"] = self.total_groups
             self.summary["effective_groups"] = self.effective_groups
             self.summary["overall_effective_rate"] = self.effective_groups / self.total_groups
@@ -192,6 +207,10 @@ class TrainingMonitor(TrainerCallback):
         timing = {}
         add_train_message(timing, state, self.start_time, self.start_step)
         row.update(timing)
+        if self.gpu_bytes:
+            import torch
+            row["gpu/peak_reserved_ratio"] = torch.cuda.max_memory_reserved() / self.gpu_bytes
+            row["gpu/peak_allocated_gib"] = torch.cuda.max_memory_allocated() / 2**30
         append_to_jsonl(str(self.output / "logging.jsonl"), row)
         metrics = {k: v for k, v in row.items() if isinstance(v, (int, float))}
         invalid = [k for k, v in metrics.items() if not math.isfinite(v)]
@@ -203,7 +222,7 @@ class TrainingMonitor(TrainerCallback):
             try:
                 self.run.log(
                     {
-                        k if k.startswith(("tool/", "group/")) else f"train/{k}": v
+                        k if k.startswith(("tool/", "group/", "gpu/")) else f"train/{k}": v
                         for k, v in metrics.items()
                         if k not in invalid
                     },

@@ -68,9 +68,13 @@ uv run --no-project --python 3.11 bash src/train/run.sh smoke --dry-run
 | 单图视觉 token 上限 | 768 | 896 |
 | 最大序列长度 | 4,096 | 4,096 |
 | GRPO 生成引擎 | Transformers | Transformers |
-| 每题采样数 / 生成批量 | 8 / 8 | 8 / 8 |
-| 每卡微批量 | 1 | 1 |
-| SFT / GRPO 梯度累积 | 16 / 64 | 16 / 64 |
+| 每题采样数 / 生成批量 | 8 / 16 | 8 / 16 |
+| 每卡微批量 | 4 | 4 |
+| SFT / GRPO 梯度累积（pilot、full） | 4 / 16 | 4 / 16 |
+
+默认每次生成两题，每题 8 条。用 `--micro-batch 2` 或 `--micro-batch 1` 可降低显存压力，
+这两档均为每批生成 8 条。开启 `--resample` 时所有档位都按单题生成 8 条。
+梯度累积按每次更新的样本数自动计算。续训沿用检查点的微批量，指定不一致的值会报错。
 
 两档均使用 BF16、梯度检查点、冻结视觉编码器与连接层。语言层线性投影使用 LoRA，
 rank 32、alpha 64、dropout 0。两阶段均设 warmup 比例 0.03、梯度裁剪 1.0、种子 42。
@@ -97,8 +101,8 @@ SFT 完成后会自动将 SFT LoRA 合并到基座（输出至 `sft/merged/`，�
 
 - 学习率 `5e-6`，KL 系数 `0.005`，温度 `1.1`，top-p `0.95`，每轮最多生成 512 token。
 - pilot 和 full 每次更新采样 8 组 × 8 条轨迹。pilot 共 3,200 条，full 共 39,680 条。
-  默认 full 的 4,960 个题位覆盖一轮训练。相对累积 32 的版本，生成预算翻倍。
-  smoke 保持累积 32，每次更新 4 组。
+  默认 full 的 4,960 个题位覆盖一轮训练。相对每步 32 条的版本，生成预算翻倍。
+  smoke 每次更新 4 组共 32 条，默认累积 8 次。
 - 按现有 `refocus_match` 匹配最终答案，正确得 1 分，否则得 0 分。直答与编辑同分。
   监控非法请求和定位质量，不单独奖励调用次数。
 - pilot 每 10 步、full 每 50 步及最后一步保存检查点，保留最近 13 个。SFT 适配器与 `sft/merged/` 单独保留。
@@ -133,6 +137,26 @@ SFT 完成后会自动将 SFT LoRA 合并到基座（输出至 `sft/merged/`，�
 手动和自动恢复都要求检查点内有 `complete.json` 并核对训练状态文件大小。
 旧版已完成的 SFT 可通过 `--init-from-sft` 导入权重。新训练数据划分无法直接续接旧版 GRPO 优化器。
 
+## Modal 试训基线与对照
+
+[旧版 p54fmkvh 系统曲线](https://swanlab.cn/@xlx-misaka/RL-MTC/v1/9dnp7i/runs/p54fmkvh/system)
+的 155 个采样点中，显存占用均值 47.35%、最高 48.33%，GPU 使用率均值 79.85%。
+该次每步 32 条轨迹。下面的新版基线每步 64 条，不能直接比较单步时间。
+
+2026-12-21 Modal 卷中 `yroo8h9c` 的 63 步 SFT 和 `yrq18pax` 的 50 步 GRPO
+使用微批量 1、单图上限 768。两份 `logging.jsonl` 的 Swift 预留显存峰值分别为
+15.27 和 15.43 GiB。GRPO 的 `step_time` 全程平均 64.66 秒，第 6–50 步平均 64.79 秒。
+400 组中 252 组全对、81 组全错、67 组有效，10 步没有组内奖励差异。
+末步累计每小时 73.71 个有效组。训练奖励无法证明验证集提升。
+
+1. 先跑新默认配置的 smoke，再固定同一份 SFT 跑 pilot。比较第 6–50 步耗时、
+   `group/effective_per_hour` 和同一批验证题准确率。新批量尚待实卡验证。
+2. 若仍频繁出现整步无差异，再单独跑 `--resample`。结合 `group/zero_signal_steps`（累计无差异步数）、
+   `group/generated_per_hour`（含重试）和有效组每小时数量判断额外生成是否值得。
+   该选项同时切换至单题生成。保持答案奖励和学习率不变，暂不单独奖励工具调用。
+3. 查看 `gpu/peak_reserved_ratio` 和 `gpu/peak_allocated_gib`，分别为 PyTorch 峰值预留占比和峰值已分配显存。
+   另查 SwanLab 整卡占用，确认长双图样本仍有余量。确认速度和验证集表现后再决定是否跑 full。
+
 ## 试跑与预算
 
 1. **2 步 SFT + 4 步 GRPO smoke**。确认加载后的策略与 SFT 适配器在同题贪心解码结果一致，
@@ -141,7 +165,7 @@ SFT 完成后会自动将 SFT LoRA 合并到基座（输出至 `sft/merged/`，�
    覆盖长问题和双图样本。建议留出约 10% 显存余量。若大量组奖励完全相同，先查评分和动作分布。
 3. **620 步 full**。独立执行 SFT 和完整 GRPO。若提升不明显，保留 SFT 作为候选结果。
 
-出现显存不足时，先将单图上限从 896 降至 768，再尝试 `export IMAGE_MAX_TOKEN_NUM=640`，评测时保持相同上限，抽查小字可读性。
+新实验出现显存不足时，先按 4 → 2 → 1 降低微批量。若仍然不足，将单图上限从 896 降至 768，再尝试 `export IMAGE_MAX_TOKEN_NUM=640`，评测时保持相同上限，抽查小字可读性。
 如仍然超限，保留错误日志并排查显存占用，不自动改变 LoRA 结构或采样策略。
 
 设 pilot 实测每次更新为 t 秒，正式训练约需 620 × t ÷ 3,600 小时。
@@ -158,10 +182,10 @@ uv run --locked --extra gpu bash src/train/run.sh pilot
 
 每次新实验都从基座开始。每次启动会在 `outputs/<规模>/` 下创建独立目录。
 例如，下面这次 pilot 在北京时间 2026 年 12 月 21 日 12:44 启动，使用 4B 模型和 40 GB 显存档。
-目录末尾的短 ID 对应默认 SwanLab 实验名的末尾，同一分钟启动的不同实验也能区分。
+目录名就是运行名，SwanLab 在其后追加 `-sft` 或 `-grpo`。短 ID 用于区分同一分钟启动的实验。
 
 ```text
-outputs/pilot/20261221-1244-4b-40gb-ab12cd34/
+outputs/pilot/20261221-1244-pilot-ab12/
 ├── run.json
 ├── prepared/
 ├── sft/checkpoint-63/
@@ -171,11 +195,12 @@ outputs/pilot/20261221-1244-4b-40gb-ab12cd34/
 `run.json` 记录启动时间、显存档、完整提交 ID、续训来源和两个阶段的预设名称。
 实际启动的阶段以 `sft/` 和 `grpo/` 内的日志为准。各阶段的 `swanlab.json` 记录线上或离线实验信息。
 `prepared/` 保存训练输入。检查点保留 `checkpoint-步数` 格式，便于 Swift 恢复训练。
-设置 `SWANLAB_EXPERIMENT_NAME=baseline` 后，目录末尾会变为 `-baseline-ab12cd34`。
-目录标签只保留字母、数字、下划线和连字符，最长 32 个字符。自定义 SwanLab 名称仍使用原始标签和阶段名。
+设置 `SWANLAB_EXPERIMENT_NAME=baseline` 后，目录末尾会变为 `-baseline-ab12`。
+标签只保留字母、数字、下划线和连字符，最长 32 个字符，目录和 SwanLab 共用清洗后的标签。
+模型、显存档位、微批量、生成批量、示范隔离、重采样和续训来源均可在 `run.json` 中查看。
 
 人工导出的分析表建议放在 `outputs/reports/`，文件名使用实验名加内容描述，
-例如 `pilot-4b-grpo-ab12cd34-step-metrics.csv` 和 `pilot-4b-grpo-ab12cd34-sampled-answers.csv`。
+例如 `<运行名>-grpo-step-metrics.csv` 和 `<运行名>-grpo-sampled-answers.csv`。
 训练前生成的示范仍放在 `outputs/demo-review/`。
 
 阶段交接由启动器自动完成。

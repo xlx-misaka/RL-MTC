@@ -287,7 +287,7 @@ def test_launch_4b():
 def test_resolve_base_and_sft():
     assert CONFIG["sft"]["learning_rate"] == "1e-5"
     assert CONFIG["grpo"]["num_generations"] == 8
-    assert CONFIG["grpo"]["generation_batch_size"] == 8
+    assert CONFIG["generation_batch_by_micro"]["4"] == 16
     assert CONFIG["grpo"]["beta"] == "0.005"
     assert CONFIG["grpo"]["temperature"] == "1.1"
     with tempfile.TemporaryDirectory() as tmp:

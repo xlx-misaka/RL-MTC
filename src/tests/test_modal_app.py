@@ -179,7 +179,7 @@ class ModalAppHelpers(TestCase):
 
     def test_single_gpu_submission(self):
         with patch.object(self.mod, "_with_runtime") as runtime:
-            for bad in ({"gpu": "A100:2"}, {"memory": 80}, {"model": "8b"}):
+            for bad in ({"gpu": "A100:2"}, {"memory": 80}, {"micro_batch": 3}, {"model": "8b"}):
                 with self.assertRaises(ValueError):
                     self.mod.main(task="train", **bad)
             runtime.assert_not_called()
@@ -196,8 +196,9 @@ class ModalAppHelpers(TestCase):
             self.assertEqual(args["resume"], "/vol/outputs/run/sft/checkpoint-32")
             self.assertEqual(args["stage"], "full")
             self.assertRegex(args["job_id"], r"^[0-9a-f]{32}$")
-            self.mod.main(task="train", stage="full", isolate_sft=True, resample=True)
+            self.mod.main(task="train", stage="full", isolate_sft=True, resample=True, micro_batch=2)
             other = runtime.return_value.remote.call_args.kwargs
+            self.assertEqual(other["micro_batch"], 2)
             self.assertTrue(other["isolate_sft"] and other["resample"])
             self.assertNotEqual(args["job_id"], other["job_id"])
 

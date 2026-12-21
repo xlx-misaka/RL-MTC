@@ -23,10 +23,10 @@ job=("${cli[@]}" run -m src.modal_app)
 在线日志需在 Modal 创建含 `SWANLAB_API_KEY` 的 Secret，并为训练加上
 `--swanlab-secret swanlab-secret`。默认 `--swanlab-mode auto`，传入 Secret 时在线同步，省略时离线记录。
 可显式使用 `--swanlab-mode offline` 或 `disabled`。指定 `online` 却未提供 Secret 时会在申请 GPU 前报错。
-`--swanlab-project` 设置 SwanLab 项目名。默认实验名如 `smoke-4b-sft-jzpwzyhg` 和
-`smoke-4b-grpo-jzpwzyhg`，末尾对应同一次启动的输出目录后缀。续训会创建新目录并使用新后缀。
-传入 `--swanlab-name baseline` 时，两个阶段分别命名为 `baseline-sft` 和 `baseline-grpo`。
-新目录按北京时间排序，例如 `outputs/pilot/20261221-1244-4b-40gb-baseline-ab12cd34/`。
+`--swanlab-project` 设置 SwanLab 项目名。输出目录名与 SwanLab 共用运行名，两个阶段追加 `-sft` 和 `-grpo`。
+传入 `--swanlab-name baseline` 时，目录示例为
+`outputs/pilot/20261221-1244-pilot-baseline-ab12/`。
+续训会创建新目录并使用新后缀。
 完整的 Modal 提交 ID 保存在目录内的 `run.json`，自动恢复使用完整 ID 匹配。
 请保留此文件。旧目录仍按原格式识别，无需改名。详见[训练结果目录](training.md#启动与续训)。
 
@@ -83,6 +83,18 @@ opts=(--gpu L40S)
 ```
 
 本地启动器同样接受 `--init-from-sft`。它和 `--resume` 互斥，后者仅用于训练配置和数据版本一致的断点。
+
+### 复用 12 月 21 日的 SFT 对照批量
+
+先跑上面的 smoke。以下两条命令分别提交付费 pilot，可按[试训基线](training.md#modal-试训基线与对照)
+先看第一组结果再决定是否执行第二组。`--micro-batch` 控制训练，`--batch-size` 用于评测。
+
+```bash
+sft=/vol/outputs/pilot/20261221-1453-4b-40gb-pilot-v3-baseline-yroo8h9c/sft/checkpoint-63
+pilot=(--task train --stage pilot "${opts[@]}" --memory 40 --image-tokens 768 --init-from-sft "$sft")
+"${job[@]}" "${pilot[@]}" --micro-batch 4 --swanlab-name v4
+"${job[@]}" "${pilot[@]}" --micro-batch 4 --swanlab-name v4-retry --resample
+```
 
 ## SwanLab 同步与补传
 

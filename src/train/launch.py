@@ -88,18 +88,39 @@ def check_model(model, preview):
             raise ValueError("Missing model weights")
 
 
-def plan(stage, tier, model, run, phase, examples=1000):
+def generation_batch(micro, resample):
+    size = CONFIG["generation_batch_by_micro"][str(micro)]
+    return CONFIG["grpo"]["num_generations"] if resample else size
+
+
+def plan(stage, tier, model, run, phase, examples=1000, *, micro_batch=None,
+         resample=False, isolated_size=None):
     model = Path(model).resolve()
     check_planner_path(model)
     split, steps, save = CONFIG["stages"][stage]
     args = dict(CONFIG["base"], **CONFIG[phase])
+    micro = micro_batch or CONFIG["default_micro_batch"]
+    batch = args.pop("effective_batch_size")
+    if phase == "grpo" and stage == "smoke":
+        batch = 32
+    if batch % micro:
+        raise ValueError("Micro batch must divide the effective batch")
+    args.update(per_device_train_batch_size=str(micro), gradient_accumulation_steps=batch // micro)
     if phase == "sft":
-        steps = math.ceil(examples / args["gradient_accumulation_steps"])
+        steps = math.ceil(examples / batch)
         args["save_steps"] = math.ceil(steps / 2)
     else:
+        if stage == "full" and isolated_size is not None:
+            steps, remainder = divmod(isolated_size * args["num_generations"], batch)
+            if remainder:
+                raise ValueError("Isolated training data needs complete updates")
         args.update(max_steps=steps, save_steps=save)
-        if stage == "smoke":
-            args["gradient_accumulation_steps"] = 32
+        size = generation_batch(micro, resample)
+        if size % args["num_generations"] or size % micro or batch % size:
+            raise ValueError("Generation batches must contain complete groups and divide an update")
+        args["generation_batch_size"] = size
+        if resample:
+            args.update(dynamic_sample="true", max_resample_times=1)
     args.update(
         model=model,
         external_plugins=ROOT / "src/train/refocus_plugin.py",
@@ -150,24 +171,36 @@ def adapter_identity(path, step):
     return sft_weights(path)
 
 
-def experiment_name(run, stage, phase):
-    custom = os.getenv("SWANLAB_EXPERIMENT_NAME", "").strip()
-    if custom:
-        return f"{custom}-{phase}"
-    # Both legacy and dated directories end in the short attempt ID.
-    return f"{stage}-4b-{phase}-{run.name.rsplit('-', 1)[-1]}"
+def experiment_name(run, phase):
+    return f"{run.name}-{phase}"
 
 
-def create_run(base, tier, job, resume, init_from_sft=None):
+def create_run(base, tier, job, resume, init_from_sft=None, *, micro_batch=None,
+               isolate_sft=False, resample=False):
     now = datetime.now(timezone(timedelta(hours=8)))
     label = os.getenv("SWANLAB_EXPERIMENT_NAME", "")
     tag = re.sub(r"[^\w-]+", "-", label)[:32].strip("-_")
-    prefix = f"{now:%Y%m%d-%H%M}-4b-{tier}gb-"
+    micro = micro_batch or CONFIG["default_micro_batch"]
+    size = generation_batch(micro, resample)
+    prefix = f"{now:%Y%m%d-%H%M}-{base.name}"
     if tag:
-        prefix += tag + "-"
+        prefix += f"-{tag}"
     base.mkdir(exist_ok=True, parents=True)
-    run = Path(tempfile.mkdtemp(prefix=prefix, dir=base)).resolve()
+    for _ in range(10):
+        run = base.resolve() / f"{prefix}-{uuid.uuid4().hex[:4]}"
+        try:
+            run.mkdir(mode=0o700)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise FileExistsError(f"Could not allocate a unique run name for {prefix}")
     info = {
+        "run_name": run.name,
+        "micro_batch": micro,
+        "generation_batch_size": size,
+        "isolate_sft": isolate_sft,
+        "resample": resample,
         "started_at": now.isoformat(timespec="seconds"),
         "stage": base.name,
         "model": "4b",
@@ -176,7 +209,7 @@ def create_run(base, tier, job, resume, init_from_sft=None):
         "resume_from": str(resume) if resume else None,
         "init_from_sft": str(init_from_sft) if init_from_sft else None,
         "experiment_names": {
-            phase: experiment_name(run, base.name, phase) for phase in ("sft", "grpo")
+            phase: experiment_name(run, phase) for phase in ("sft", "grpo")
         },
     }
     temp = run / "run.json.tmp"
@@ -252,7 +285,9 @@ def merge_sft(base_model, adapter, target, expected):
 def launch(phase, args, meta, preview):
     cmd = command(phase, args)
     print(
-        f"[{phase.upper():5}] {meta['profile']} | steps={meta['steps']} | accum={args['gradient_accumulation_steps']} | image tokens={meta['image_tokens']} | {args['output_dir']}",
+        f"[{phase.upper():5}] {meta['profile']} | steps={meta['steps']} "
+        f"| micro={args['per_device_train_batch_size']} | generation={args.get('generation_batch_size', '-')} "
+        f"| accum={args['gradient_accumulation_steps']} | image tokens={meta['image_tokens']} | {args['output_dir']}",
         flush=True,
     )
     env = dict(
@@ -278,7 +313,7 @@ def launch(phase, args, meta, preview):
         )
         return
     env["SWANLAB_EXPERIMENT_NAME"] = experiment_name(
-        args["output_dir"].parent, meta["stage"], phase
+        args["output_dir"].parent, phase
     )
     if "resume_from_checkpoint" not in args:
         for key in ("SWANLAB_RUN_ID", "SWANLAB_RUN_RESUME"):
@@ -364,8 +399,19 @@ def filter_grpo(prepared, data, manifest, expected_digest, multiple):
     return len(lines), padding
 
 
+def batch_options(profile, micro_batch, isolate_sft, resample):
+    saved = profile.get("training", {}).get("per_device_train_batch_size")
+    if saved and micro_batch and int(saved) != micro_batch:
+        raise ValueError("Resume mismatch: per_device_train_batch_size")
+    return dict(
+        micro_batch=micro_batch or int(saved or CONFIG["default_micro_batch"]),
+        isolate_sft=isolate_sft or profile.get("isolate_sft", False),
+        resample=resample or profile.get("resample", False),
+    )
+
+
 def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_from_sft=None,
-             isolate_sft=False, resample=False):
+             isolate_sft=False, resample=False, micro_batch=None):
     if resume and init_from_sft:
         raise ValueError("Choose --resume or --init-from-sft")
     check_model(model, preview)
@@ -394,8 +440,10 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
         if state["max_steps"] != profile["steps"] or resume.parent.name != phase:
             raise ValueError("Inconsistent trainer state")
         verify_resume_files(resume)
-        isolate_sft = isolate_sft or profile.get("isolate_sft", False)
-        resample = resample or profile.get("resample", False)
+        options = batch_options(profile, micro_batch, isolate_sft, resample)
+        micro_batch = options["micro_batch"]
+        isolate_sft = options["isolate_sft"]
+        resample = options["resample"]
         if preview:
             examples = profile["sft_examples"]
             # Command previews can check settings without reading the training data.
@@ -442,7 +490,7 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
                 identity["table_val_sha256"] = holdout
         if isolate_sft:
             source = init_from_sft.parent.parent / "prepared" if imported else prepared
-            groups = CONFIG["grpo"]["gradient_accumulation_steps"] // CONFIG["grpo"]["num_generations"]
+            groups = CONFIG["grpo"]["effective_batch_size"] // CONFIG["grpo"]["num_generations"]
             size, padding = filter_grpo(
                 prepared, data, source / "manifest.jsonl", identity["demo_sha256"],
                 groups if stage == "full" else 1,
@@ -453,14 +501,11 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
             identity.update(isolated_size=profile["isolated_size"], padding=profile["padding"])
         elif stage == "full":
             print("[PLAN ] Isolated full step count is recalculated after preparing SFT images")
-    sft, sm = plan(stage, tier, model, run, "sft", examples)
-    grpo, gm = plan(stage, tier, model, run, "grpo", examples)
-    if resample:
-        grpo.update(dynamic_sample="true", max_resample_times=1)
-    if stage == "full" and "isolated_size" in identity:
-        steps = identity["isolated_size"] * grpo["num_generations"] // grpo["gradient_accumulation_steps"]
-        grpo["max_steps"] = gm["steps"] = steps
-    record_settings(grpo, gm)
+    sft, sm = plan(stage, tier, model, run, "sft", examples, micro_batch=micro_batch)
+    grpo, gm = plan(
+        stage, tier, model, run, "grpo", examples, micro_batch=micro_batch,
+        resample=resample, isolated_size=identity.get("isolated_size"),
+    )
     sm.update(identity)
     gm.update(identity, sft_training=imported["training"] if imported else sm["training"])
     parent = sft["output_dir"] / f"checkpoint-{sm['steps']}"
@@ -540,6 +585,7 @@ def main():
         "--resume", type=_optional_path, default=os.getenv("RESUME") or None
     )
     parser.add_argument("--isolate-sft", action="store_true")
+    parser.add_argument("--micro-batch", type=int, choices=list(map(int, CONFIG["generation_batch_by_micro"])))
     parser.add_argument("--resample", action="store_true")
     cli = parser.parse_args()
     if cli.resume and cli.init_from_sft:
@@ -564,10 +610,12 @@ def main():
         tier = available if cli.memory == "auto" else cli.memory
         if int(tier) > int(available):
             raise ValueError(f"GPU only supports the {available} GB profile")
+        previous = json.loads((cli.resume.parent / "profile.json").read_bytes()) if cli.resume else {}
+        options = batch_options(previous, cli.micro_batch, cli.isolate_sft, cli.resample)
         if cli.dry_run:
             run = base / "preview"
         else:
-            run = create_run(base, tier, job, cli.resume, cli.init_from_sft)
+            run = create_run(base, tier, job, cli.resume, cli.init_from_sft, **options)
         print(
             f"[INIT ] 4B SFT → GRPO | {cli.stage} | SwanLab={os.getenv('SWANLAB_MODE', 'disabled')} | {run}",
             flush=True,
@@ -580,7 +628,7 @@ def main():
             Path(os.getenv("DATA", "data/vtool")).resolve(),
             cli.resume.resolve() if cli.resume else None,
             cli.dry_run,
-            isolate_sft=cli.isolate_sft, resample=cli.resample,
+            **options,
             init_from_sft=cli.init_from_sft.resolve() if cli.init_from_sft else None,
         )
     except (OSError, ValueError, KeyError) as exc:

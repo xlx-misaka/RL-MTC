@@ -303,6 +303,7 @@ def train_job(
     init_from_sft: str = "",
     isolate_sft: bool = False,
     resample: bool = False,
+    micro_batch: int = 0,
     swanlab_mode: str = "offline",
     swanlab_project: str = "RL-MTC",
     swanlab_name: str = "",
@@ -334,6 +335,8 @@ def train_job(
     cmd = build_train_cmd(stage, model, memory=memory)
     if isolate_sft:
         cmd.append("--isolate-sft")
+    if micro_batch:
+        cmd.extend(["--micro-batch", str(micro_batch)])
     if resample:
         cmd.append("--resample")
     with tempfile.TemporaryDirectory() as tmp:
@@ -441,6 +444,7 @@ def main(
     init_from_sft: str = "",
     isolate_sft: bool = False,
     resample: bool = False,
+    micro_batch: int = 0,
     resume_eval: bool = False,
     text_ablation: bool = False,
     out: str = "",
@@ -466,6 +470,8 @@ def main(
             raise ValueError("Choose --resume or --init-from-sft")
         check_planner_path(resolve_model_dir(model))
         swanlab_mode = resolve_swanlab_mode(swanlab_mode, swanlab_secret)
+        if micro_batch and str(micro_batch) not in TRAINING_CONFIG["generation_batch_by_micro"]:
+            raise ValueError("Unsupported --micro-batch")
         if memory and str(memory) not in TRAINING_CONFIG["hardware"]:
             raise ValueError("Unsupported per-GPU --memory tier")
         if stage not in TRAINING_CONFIG["stages"]:
@@ -485,6 +491,7 @@ def main(
             init_from_sft=init_from_sft,
             isolate_sft=isolate_sft,
             resample=resample,
+            micro_batch=micro_batch,
             swanlab_mode=swanlab_mode,
             swanlab_project=swanlab_project,
             swanlab_name=swanlab_name,

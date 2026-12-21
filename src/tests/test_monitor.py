@@ -72,6 +72,13 @@ class TrackingFailures(TestCase):
         self.assertEqual(scores, [1, 1, 1])
         self.assertAlmostEqual(scorer.pop_tool_metrics(None)["tool/format_rate"], 1/3)
 
+    def test_two_prompt_generation_batch(self):
+        scorer = ReFocusReward()
+        scorer(["1"] * 15 + ["0"], ["1"] * 16, record_id=["a"] * 8 + ["b"] * 8)
+        metrics = scorer.pop_tool_metrics(None)
+        self.assertEqual(metrics["group/count"], 2)
+        self.assertEqual(metrics["group/effective_count"], 1)
+
     def test_group_logging(self):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {"SWANLAB_MODE": "disabled"}):
             scorer = ReFocusReward()
@@ -101,6 +108,9 @@ class TrackingFailures(TestCase):
             )
             self.assertEqual(groups[2]["samples"][1]["action"], "invalid")
             self.assertAlmostEqual(monitor.summary["overall_effective_rate"], 2 / 3)
+            self.assertEqual(monitor.summary["group/zero_signal_steps"], 1)
+            self.assertEqual(monitor.summary["generated_groups"], 3)
+            self.assertGreater(monitor.summary["group/generated_per_hour"], 0)
             self.assertEqual(monitor.summary["overall_paired_gain"], -0.5)
             self.assertFalse(scorer.groups)
 

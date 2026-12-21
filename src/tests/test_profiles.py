@@ -71,7 +71,7 @@ class Profiles(TestCase):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {"SWANLAB_EXPERIMENT_NAME": ""}):
             base = Path(tmp) / "pilot"
             run = launcher.create_run(base, "40", job, None)
-            self.assertRegex(run.name, r"^[0-9]{8}-[0-9]{4}-4b-40gb-[a-z0-9_]{8}$")
+            self.assertRegex(run.name, r"^[0-9]{8}-[0-9]{4}-pilot-[a-f0-9]{4}$")
             self.assertNotIn(job, run.name)
             info = json.loads((run / "run.json").read_text(encoding="utf-8"))
             self.assertEqual(info["job_id"], job)
@@ -79,7 +79,7 @@ class Profiles(TestCase):
             for phase in ("sft", "grpo"):
                 self.assertEqual(
                     info["experiment_names"][phase],
-                    f"pilot-4b-{phase}-{run.name.rsplit('-', 1)[1]}",
+                    f"{run.name}-{phase}",
                 )
             folder = run / "grpo/checkpoint-25"
             folder.mkdir(parents=True)
@@ -93,12 +93,14 @@ class Profiles(TestCase):
             self.assertEqual(latest_saved(base, job)[0], folder)
             self.assertEqual(latest_saved(base, "d" * 32), (None, None))
             os.environ["SWANLAB_EXPERIMENT_NAME"] = "对照 / beta-01"
-            retry = launcher.create_run(base, "40", job, folder)
+            retry = launcher.create_run(base, "40", job, folder, resample=True)
             self.assertEqual(retry.parent, base)
-            self.assertIn("-对照-beta-01-", retry.name)
+            self.assertRegex(retry.name, r"^\d{8}-\d{4}-pilot-对照-beta-01-[a-f0-9]{4}$")
             info = json.loads((retry / "run.json").read_text(encoding="utf-8"))
             self.assertEqual(info["resume_from"], str(folder))
-            self.assertEqual(info["experiment_names"]["grpo"], "对照 / beta-01-grpo")
+            self.assertTrue(info["resample"])
+            self.assertEqual(info["generation_batch_size"], 8)
+            self.assertEqual(info["experiment_names"]["grpo"], f"{retry.name}-grpo")
             self.assertEqual(latest_saved(base, job)[0], folder)
 
     def test_default_single_gpu(self):
@@ -152,11 +154,12 @@ class Profiles(TestCase):
                 if phase == "grpo":
                     args["model"] = Path("outputs/sft/merged")
                 cli = parser.parse_args(command(phase, args)[2:])
+                self.assertEqual(cli.per_device_train_batch_size, 4)
                 self.assertEqual(cli.lora_rank, 32)
                 self.assertEqual(cli.callbacks, ["rlmtc_monitor"])
                 self.assertFalse(cli.add_version)
                 self.assertEqual(
-                    cli.gradient_accumulation_steps, 16 if phase == "sft" else (32 if stage == "smoke" else 64)
+                    cli.gradient_accumulation_steps, 4 if phase == "sft" else (8 if stage == "smoke" else 16)
                 )
                 if phase == "grpo":
                     dynamic = parser.parse_args(command(phase, {
@@ -165,7 +168,7 @@ class Profiles(TestCase):
                     self.assertTrue(dynamic.dynamic_sample)
                     self.assertEqual(dynamic.max_resample_times, 1)
                     self.assertEqual(cli.num_generations, 8)
-                    self.assertEqual(cli.generation_batch_size, 8)
+                    self.assertEqual(cli.generation_batch_size, 16)
                     self.assertAlmostEqual(cli.beta, 0.005)
                     self.assertAlmostEqual(cli.temperature, 1.1)
                     self.assertFalse(cli.use_vllm)
@@ -174,14 +177,32 @@ class Profiles(TestCase):
                     self.assertAlmostEqual(cli.learning_rate, 1e-5)
                     self.assertEqual(meta["steps"], 2 if stage == "smoke" else 63)
 
+    def test_isolated_full_preserves_question_count(self):
+        for micro in (1, 2, 4):
+            args, meta = plan("full", "40", PLANNER, Path("out"), "grpo",
+                              micro_batch=micro, isolated_size=3888)
+            self.assertEqual(meta["steps"], 486)
+            self.assertEqual(args["max_steps"], 486)
+            self.assertEqual(meta["training"]["max_steps"], 486)
+
+    def test_batch_options(self):
+        for micro, size in ((1, 8), (2, 8), (4, 16)):
+            for retry in (False, True):
+                args, meta = plan("full", "40", PLANNER, Path("out"), "grpo",
+                                  micro_batch=micro, resample=retry)
+                self.assertEqual(args["generation_batch_size"], 8 if retry else size)
+                self.assertEqual(args["gradient_accumulation_steps"] * micro, 64)
+                self.assertEqual("dynamic_sample" in args, retry)
+                self.assertEqual(launcher.batch_options(meta, None, False, False)["micro_batch"], micro)
+        with self.assertRaisesRegex(ValueError, "Resume mismatch"):
+            launcher.batch_options(meta, 1, False, False)
+
     def test_swanlab_names(self):
         for stage, tier, phase in product(CONFIG["stages"], CONFIG["hardware"], ("sft", "grpo")):
             run = Path(f"outputs/{stage}/4b-1x{tier}-abc_d123")
             args, meta = plan(stage, tier, PLANNER, run, phase)
-            for name, expected in (
-                ("", f"{stage}-4b-{phase}-abc_d123"),
-                (" baseline ", f"baseline-{phase}"),
-            ):
+            for name in ("", " baseline "):
+                expected = f"{run.name}-{phase}"
                 with (
                     patch.dict(os.environ, {"SWANLAB_EXPERIMENT_NAME": name}),
                     patch("src.train.launch.subprocess.run") as call,
