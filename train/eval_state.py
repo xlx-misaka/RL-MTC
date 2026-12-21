@@ -12,7 +12,7 @@ def image_budget(tokens, adapter):
             tokens = json.loads(profile.read_text(encoding="utf-8")).get("image_tokens")
     if tokens is not None and tokens < 1:
         raise ValueError("--image-tokens must be positive")
-    return tokens if tokens is not None else 1152
+    return tokens if tokens is not None else 896
 
 
 def prepare(args, manifest):

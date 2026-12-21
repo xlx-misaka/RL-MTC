@@ -2,7 +2,7 @@
 
 仓配智核 · 基于强化学习的视觉工具规划与双模型核单实验
 
-[快速训练](#快速训练) · [配置](#选卡与策略) · [监控与恢复](#监控与恢复) ·
+[快速训练](#快速训练) · [配置](#单卡配置) · [监控与恢复](#监控与恢复) ·
 [评测](#评估结果) · [开发指南](#开发指南) · [参考项目](#数据与参考项目)
 
 RL-MTC 使用 ReFocus 图表与表格问答训练 [Qwen3-VL-4B-Instruct][planner] 选择视觉工具。
@@ -10,12 +10,13 @@ RL-MTC 使用 ReFocus 图表与表格问答训练 [Qwen3-VL-4B-Instruct][planner
 
 | 训练框架 | 默认硬件 | 训练方法 | 日志 |
 | --- | --- | --- | --- |
-| Python 3.11 · ms-swift 4.6.2 | 1 × 48 GB | GRPO + LoRA | 终端 · W&B · JSONL |
+| Python 3.11 · ms-swift 4.6.2 | 1 × 48 GB | SFT → GRPO · LoRA | 终端 · SwanLab |
 
 ## 快速训练
 
-在项目根目录使用 Bash 和 uv，选择一个平台。先运行 4 步 `smoke`，确认终端显示 W&B 链接和检查点路径。
-正式训练将 `smoke` 改为 `full`。各阶段独立启动，默认从 4B 基座开始。
+项目统一使用 [4B 单卡两阶段训练](docs/4b-training.md)。每次新实验自动生成示范，完成 SFT 后，
+校验并加载同一份 LoRA 进入 GRPO。自租 GPU 和 Modal 二选一，均在项目根目录用 Bash 和 uv 执行。
+先运行 `smoke`，确认两个阶段均有 `[SAVE]` 和 `[DONE]`。正式训练把 `smoke` 改为 `full`。
 
 ### 自租 GPU / AutoDL
 
@@ -29,18 +30,18 @@ RL-MTC 使用 ReFocus 图表与表格问答训练 [Qwen3-VL-4B-Instruct][planner
 uv run --locked python prep/fetch.py
 uv run --locked python prep/build.py
 uv run --locked --extra gpu python train/download_4b.py
-uv run --locked --extra gpu wandb login
+uv run --locked --extra gpu swanlab login
 ```
 
 完成准备后，启动单卡试训。
 
 ```bash
-WANDB_MODE=online uv run --locked --extra gpu bash train/run.sh smoke
+SWANLAB_MODE=online uv run --locked --extra gpu bash train/run.sh smoke
 ```
 
 ### Modal
 
-在 Modal 控制台创建名为 `wandb-secret` 的 Secret，保存 `WANDB_API_KEY`。
+在 Modal 控制台创建名为 `swanlab-secret` 的 Secret，保存 `SWANLAB_API_KEY`。
 数据与权重存放在持久卷 `rlmtc-state` 中。训练按实际 GPU 用量计费。
 
 首次运行时登录 Modal，并将数据和模型下载到持久卷。
@@ -55,103 +56,80 @@ uv run --locked --extra modal modal run modal_app.py --task download --models 4b
 
 ```bash
 uv run --locked --extra modal modal run modal_app.py --task train \
-  --stage smoke --gpu L40S --wandb-secret wandb-secret
+  --stage smoke --gpu L40S --swanlab-secret swanlab-secret
 ```
 
-双卡可将 `--gpu L40S` 改为 `--gpu A100:2`。卷管理、续训和结果下载见 [Modal 指南](docs/modal.md)。
+已有本地数据和权重时，可直接上传到持久卷。详见 [Modal 指南](docs/modal.md)。
 
-### 训练阶段
+### 运行规模
 
-| 阶段 | 更新步数 | 保存间隔 | 进入下一阶段前检查 |
-| --- | ---: | ---: | --- |
-| `smoke` | 4 | 4 | 损失有限、有真实工具返回图、检查点可加载 |
-| `pilot` | 50 | 25 | 记录稳定阶段的秒数、峰值显存和费用 |
-| `full` | 625 | 50 | 用验证集选点，再跑两份测试集 |
+| 命令参数 | SFT 示范 / 更新步数 | GRPO 更新步数 | 用途 |
+| --- | --- | ---: | --- |
+| `smoke` | 32 / 2 | 4 | 检查两轮工具交互、适配器交接与保存 |
+| `pilot` | 最多 1,000 / 63 | 50 | 测量显存和耗时 |
+| `full` | 最多 1,000 / 63 | 625 | 正式训练 |
 
-只需检查配置时运行以下命令，无需 GPU、数据或模型权重。
+三种规模共用同一条流水线。每次新实验独立从基座开始。无 GPU 时可预览两条 Swift 命令。
 
 ```bash
 uv run --no-project --python 3.11 bash train/run.sh smoke --dry-run
 ```
 
-## 选卡与策略
+## 单卡配置
 
-自租 GPU 默认选取 `CUDA_VISIBLE_DEVICES` 中第一张卡，未设置时用 0 号卡。
-单卡默认使用 48 GB 档，40 GB 卡自动降档。使用更大显存时传 `--memory auto` 可启用对应档位。
-多卡和 Modal 默认按最小单卡总显存选档。支持单机 1、2、4、8 卡，多卡使用 DDP。
+| GPU | 单图视觉 token | 引擎 | SFT / GRPO 梯度累积 |
+| --- | ---: | --- | --- |
+| A100 40 GB | 768 | Transformers | 16 / 32 |
+| RTX A6000、RTX 6000 Ada、L40S 48 GB | 896 | Transformers | 16 / 32 |
+
+默认选择第一张可见卡并自动检测显存。用 `--gpus 1` 指定单张卡，`--memory 40` 可手动降档。
+两档都冻结视觉编码器与连接层，仅更新语言层 LoRA（rank 32、alpha 64）。
+SFT 学习率 2e-5，训练一轮。GRPO 学习率 5e-6，每题采样 4 条，每次更新约 8 题。
+详见 [配置文件](train/profiles.json) 和 [训练指南](docs/training.md)。
 
 ```bash
-# 单卡 48 GB，降低采样开销
-uv run --locked --extra gpu bash train/run.sh pilot --strategy economy
-
-# 双卡 A100 40 GB
-uv run --locked --extra gpu bash train/run.sh pilot --gpus 0,1 --memory 40
-
-# 单卡 80 或 96 GB，自动选档
-uv run --locked --extra gpu bash train/run.sh pilot --memory auto
+# 单卡正式训练，登录 SwanLab 后自动在线记录
+uv run --locked --extra gpu bash train/run.sh full
 ```
-
-| 每卡显存 | 默认生成引擎 | 每图 token 上限 | 建议起点 |
-| --- | --- | ---: | --- |
-| 40 GB | Transformers | 768 | A100 40GB，先试 economy |
-| 48 GB | Transformers | 896 | RTX 6000 Ada，默认 grpo |
-| 80 GB | vLLM colocate | 1,152 | A100 80GB，先试 grpo |
-| 96 GB | vLLM colocate | 1,152 | RTX PRO 6000，先试 grpo |
-
-Transformers 复用训练模型生成回答。40/48 GB 档默认用 Transformers 以减少显存占用。
-训练 4B 时（如单卡 A6000 48GB）可显式传 `--engine vllm`（并按需设 `IMAGE_MAX_TOKEN_NUM=1152`）加速采样。
-大显存档也可加 `--engine transformers` 减少常驻显存。
-以上为待实测预设，实际占用还受图片大小、序列长度和其他进程影响。
-
-| `--strategy` | 每题采样 | LoRA 秩 / alpha | 适用场景 |
-| --- | ---: | --- | --- |
-| `grpo` | 4 | 32 / 64 | 默认基线 |
-| `grpo8` | 8 | 32 / 64 | 降低二值奖励组内全对/全错零方差比例（推荐 4B） |
-| `economy` | 2 | 16 / 32 | 降低采样开销，观察组内奖励是否缺少差异 |
-| `dr_grpo` | 4 | 32 / 64 | 固定长度归一化损失，关闭奖励标准差缩放 |
-
-默认学习率为 `5e-6`，KL 系数为 `0.01`，每轮最多生成 512 个 token。
-默认保留 12 个检查点，并显式传入 `--system ""` 对齐评测。
-每次更新约 8 道题，卡数改变时自动调整梯度累积。配置集中在 [profiles.json](train/profiles.json)。
-更多参数和预算计算见 [训练指南](docs/training.md)。
 
 ## 监控与恢复
 
-终端的 `[READY]` 显示本次运行目录，`[TRAIN]` 显示进度、奖励、工具调用率、损失和预计剩余时间，
-`[SAVE]` 显示检查点路径。`[FINAL]` 汇总最近有效指标。
-默认保留最近 12 个检查点。单卡实验的目录结构如下。
+终端 `[INIT]` 显示实验根目录，`[READY]` 和 `[SAVE]` 分别显示当前阶段目录和检查点。
+两个阶段独立记录日志，正式训练的目录示例如下。
 
 ```text
-outputs/full/Qwen3-VL-4B-Instruct-grpo-1x48-transformers/<运行目录>/
-├── profile.json       硬件、策略、批次、图像上限、数据与工具代码摘要
-├── logging.jsonl      逐步训练指标
-├── checkpoint-*/      LoRA 适配器和恢复训练所需状态
-└── summary.json       正常结束时各指标的最近有效值
+outputs/full/4b-1x48-<运行 ID>/
+├── prepared/                 # 示范清单、编辑图、SFT 与 GRPO 数据
+├── sft/
+│   └── checkpoint-63/        # 1,000 条示范时的最终 SFT 适配器
+└── grpo/
+    ├── profile.json          # 基座、数据、父适配器摘要与参数
+    ├── logging.jsonl
+    ├── swanlog/
+    ├── checkpoint-*/
+    └── summary.json
 ```
 
-主进程将配置和数值指标同步到 W&B 的 `RL-MTC` 项目。未检测到凭据时默认离线记录。
-可设置 `WANDB_MODE=offline` 或 `WANDB_MODE=disabled`。图片、逐题回答和权重保留在本地。
-离线补传及继续同一在线实验见 [W&B 说明](docs/training.md#训练监控)。
+主进程将配置和数值指标同步到 SwanLab 的 `RL-MTC` 项目。未检测到凭据时默认离线记录。
+可设置 `SWANLAB_MODE=offline` 或 `SWANLAB_MODE=disabled`。图片、逐题回答和权重保留在本地。
+离线补传及继续同一在线实验见 [SwanLab 说明](docs/training.md#训练监控)。
 
 - `reward` 是采样回答的平均奖励。判断泛化效果请看独立评估。
 - `tools` 是执行了合法编辑的比例。判断工具是否有帮助，需要对比准确率及耗时。
 - `frac_reward_zero_std` 长期偏高，表示很多题的多个回答得分相同，可抽查输出和评分规则。
 
-W&B 中的 `tool/box_rate`、`tool/highlight_rate` 和 `tool/keep_rate` 按全部轨迹计算。
+SwanLab 中的 `tool/box_rate`、`tool/highlight_rate` 和 `tool/keep_rate` 按全部轨迹计算。
 `tool/valid_rate` 是已执行工具数占可识别请求数的比例。
 未执行且含有 `"tool"` 的输出按疑似非法请求统计，完全无法识别的请求可能漏计。
 `tool/direct_accuracy` 与 `tool/edited_accuracy` 分别记录两类训练回答的正确率。
 题目难度可能不同，判断工具收益仍需配对评测。
 
-新实验会在训练前读取权重并记录 SHA-256。首次启动和续训均有额外磁盘读取开销。
-续训会检查基座、训练数据、奖励和工具代码，以及学习率、KL 系数、采样和调度参数。
-`SEQS` 和 `VLLM_MEM` 可以调整，变化写入日志。旧检查点缺少记录时默认停止。
-人工核实后可追加 `--allow-legacy-resume`，明确冲突仍会被拒绝。
-将下方路径换成 `[SAVE]` 打印的实际目录，保留版本与时间戳。
+续训必须使用相同规模、显存档位与数据，保留父 SFT 目录。只接受此流水线生成的检查点。
+将下方路径替换为日志中的实际路径。恢复过程写入新的实验目录。
 
 ```bash
-RESUME=/实际路径/checkpoint-50 \
-  uv run --locked --extra gpu bash train/run.sh full
+uv run --locked --extra gpu bash train/run.sh full \
+  --resume outputs/full/实际运行目录/grpo/checkpoint-50
 ```
 
 ## 数据与环境
@@ -181,8 +159,8 @@ tar xf data/vtool_autodl.tar -C data/vtool
 | `table_test` | 304 | 报告表格成绩 |
 
 当前 AutoDL 套件包含 4,650 条图表题和 350 条表格题。
-用当前源码默认参数 `--table-repeat 3` 在同一批原始数据上重建得到 3,950 条图表题和
-1,050 条表格记录，后者包含重复采样。不要混用两版结果。以 `tests.check` 打印的实际分布为准。
+构建时不额外重复表格样本。SFT 从同一训练池选取示范，不能将两阶段样本数直接相加。
+示范由规则生成，建议先[抽查工具选区](docs/training.md#检查示范)。
 
 训练池按图片文件哈希排除了与三份评估集重合的图片，未做视觉近重复检测。
 `full` 指跑完这 5,000 题的训练计划。完整上游划分与抽样方法见 [数据说明](docs/data.md)。
@@ -205,11 +183,11 @@ uv run --locked --extra gpu python -m tests.test_turn
 
 ### 按验证集选择检查点
 
-训练结束后单独运行，避免训练与验证争用显存。把 `run` 换成 `[READY]` 显示的目录。
+训练结束后单独运行，避免训练与验证争用显存。把 `run` 换成 GRPO 的 `[READY]` 目录。
 用训练时的基座，在现存检查点中评估步数为 100 的倍数及最后一步的适配器。
 
 ```bash
-run=/实际路径/实验版本目录
+run=/实际路径/实验目录/grpo
 uv run --locked --extra gpu python -m train.validate \
   --run "$run" --model models/Qwen3-VL-4B-Instruct \
   --interval 100 --limit 64
@@ -234,7 +212,7 @@ uv run --locked --extra gpu python -m tests.check_weights --model models/Qwen3-V
 省略 `--adapter` 可在训练前测两组基线。评测在单卡上依次加载模型。
 
 ```bash
-ADAPTER=/实际路径/4B实验/checkpoint-625
+ADAPTER=/实际路径/4B实验/grpo/checkpoint-625
 uv run --locked --extra gpu python train/eval_collab.py \
   --split chart_val --limit 64 --adapter "$ADAPTER" --out outputs/collab/val64
 ```
@@ -264,24 +242,25 @@ uv run --locked --extra gpu python train/eval_collab.py \
 未使用 `--resume` 时每个输出文件只能新建一次，重复实验请换目录。
 
 ```bash
-ADAPTER=/实际路径/4B实验/checkpoint-625
+SFT=/实际路径/4B实验/sft/checkpoint-63
+ADAPTER=/实际路径/4B实验/grpo/checkpoint-625
 export IMAGE_MAX_TOKEN_NUM=896
 out=outputs/val64
 uv run --locked --extra gpu python train/eval.py --split chart_val \
-  --limit 64 --direct --out "$out/direct.jsonl"
+  --limit 64 --adapter "$SFT" --out "$out/sft.jsonl"
 uv run --locked --extra gpu python train/eval.py --split chart_val \
   --limit 64 --out "$out/base_tools.jsonl"
 uv run --locked --extra gpu python train/eval.py --split chart_val \
   --limit 64 --adapter "$ADAPTER" --out "$out/rl_tools.jsonl"
 uv run --locked --extra gpu python train/compare.py \
-  "$out/base_tools.jsonl" "$out/rl_tools.jsonl"
+  "$out/sft.jsonl" "$out/rl_tools.jsonl"
 unset IMAGE_MAX_TOKEN_NUM
 ```
 
-基座直答与基座带工具的差异包含区域标签提示的影响。基座带工具与 LoRA 带工具的差异更适合衡量后训练收益。
+固定工具提示和图像上限。比较基座与 SFT 可评估冷启动效果，比较 SFT 与最终适配器可评估 GRPO 的增益。
 `compare.py` 按图片分组做配对重采样，报告准确率差值和 95% 置信区间。
 若区间跨过 0，结果仍有不确定性。选定检查点后分别报告图表和表格的准确率、调用率及耗时。
-完整命令见 [测试集评估](docs/training.md#d-评估与交付)。
+完整命令见 [测试集评估](docs/training.md#测试集评估)。
 
 ## 工作原理
 
@@ -307,7 +286,7 @@ unset IMAGE_MAX_TOKEN_NUM
 | `keep` | 遮住同轴未选区域 | 只保留要比较的两行 |
 
 训练时，同一道题采样多个回答，GRPO 根据组内奖励差异更新语言模型的 LoRA 参数。
-视觉编码器和连接层冻结，跳过 SFT。评分器只看最终答案，允许在 `<answer>...</answer>` 前写简短推理，
+视觉编码器和连接层冻结，先从示范学习工具协议。评分器只看最终答案，允许在 `<answer>...</answer>` 前写简短推理，
 提取最后一个合法标签并支持表格 `"|||"` 多答案无序多重集合匹配，匹配得 1 分，否则得 0 分。
 它会统一大小写、空白和数字千分位，保留百分号差异。调用工具本身没有额外奖励。
 标准答案仅传给评分器。实现见 [视觉工具](train/vtool.py) 和 [多轮调度与奖励](train/refocus_plugin.py)。
@@ -321,7 +300,7 @@ unset IMAGE_MAX_TOKEN_NUM
 
 ## 验证范围
 
-已验证本地数据结构、8B 权重结构、CPU 小模型参数更新、模拟双模型交互和 W&B 离线记录。
+已验证本地数据、4B 和 8B 权重结构、CPU 小模型的 Swift 两阶段交接、模拟双模型交互和 SwanLab 离线记录。
 尚未完成真实 GPU 训练或仓单准确率评测。ReFocus 提供标注区域，实际仓单仍需定位模块和独立业务测试集。
 
 ## 项目结构
@@ -333,7 +312,7 @@ unset IMAGE_MAX_TOKEN_NUM
 | `train/model.py` | 下载并校验冻结的 8B 读数器 |
 | `train/run.sh`、`train/launch.py` | 检测 GPU、解析配置、启动 ms-swift |
 | `train/vtool.py`、`train/refocus_plugin.py` | 构造提示、执行工具、调度第二轮和评分 |
-| `train/monitor.py` | 终端输出、本地日志和 W&B |
+| `train/monitor.py` | 终端输出、本地日志和 SwanLab |
 | `train/eval.py`、`train/compare.py` | 贪心解码评估和配对比较 |
 | `train/eval_collab.py`、`train/eval_state.py` | 双模型对照、配置检查与断点续评 |
 | `modal_app.py`、`docs/modal.md` | Modal 无服务器 GPU 启动入口与使用指南 |
@@ -341,7 +320,8 @@ unset IMAGE_MAX_TOKEN_NUM
 | `tests/` | 权重、数据、工具、梯度、日志和配置检查 |
 | `docs/` | 训练和数据说明，原项目 PPT 不随 AutoDL 套件分发 |
 | `data/raw/`、`data/vtool/` | 原始文件和统一格式的数据集 |
-| `outputs/prepared/` | 启动时按当前机器路径重新生成的训练输入 |
+| `train/demos.py` | 从现有训练题构造单图和双图示范 |
+| `outputs/<规模>/<运行目录>/prepared/` | 启动时按当前机器路径重新生成的训练输入 |
 | `dist/` | 本地打包的 AutoDL 套件与校验文件 |
 
 ## 开发指南

@@ -4,7 +4,8 @@ __pycache__/
 models/
 outputs/
 /dist/
-/wandb/
+.swanlab/
+swanlog/
 
 .env
 .env.*

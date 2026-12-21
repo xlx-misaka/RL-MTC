@@ -21,15 +21,15 @@ table_train/test 共 709/304 题。新构建的表格元数据以列表 `[label,
 不要把 pilot 或 smoke 再叠加进全量训练集。
 
 上传包包含 smoke_32、pilot_5000 和三份评估 JSONL 及其所需图片。smoke 是 pilot 的前 32 题。
-构建时可用 `python prep/build.py --table-repeat 3`（默认 3）对有效非泄漏的表格训练题过采样，
-再用有效图表题补足至 5000 条（不修改原始 `table_train.jsonl`）；
+构建时保留符合条件的表格题，每条使用一次，再用有效图表题补足至 5,000 条。
 按图片文件 SHA-256 排除与三份评估集重合的图片，过滤无有效正面积框的样本，保留同表不同题。
 没有做视觉近重复检测。该抽样分数不等同论文复现实验。
 
 每题 images 为相对路径列表，messages 是图片占位符和原题，solution 为原答案字符串，metadata 为工具环境使用的框，
-source 和 figure_id 标明来源。仅将问题与图片发给模型，solution 仅在奖励计算中使用。此版没有 CORD、仓配合成题、
-SFT 轨迹或证据真值。建议先用原版结果奖励。JSONL 是统一数据格式，需由训练端注入原版工具提示并执行工具，
-不能当作已经接好工具的 ms-swift 训练脚本。保留对 [VTool-R1][ref-4] 及 ReFocus 和原始任务数据的引用，遵守各自许可。
+source 和 figure_id 标明来源。GRPO 的标准答案只交给奖励函数。
+SFT 先按问题和区域生成动作，再用标准答案监督最终回复。原始数据没有专家轨迹，构造方法见
+[示范生成](../train/demos.py)。训练时每次按当前机器的绝对路径重新生成两阶段输入。
+保留对 [VTool-R1][ref-4] 及 ReFocus 和原始任务数据的引用，遵守各自许可。
 
 [ref-1]: https://huggingface.co/datasets/VTOOL/Refocus_Chart
 [ref-2]: https://huggingface.co/datasets/ReFocus/ReFocus_Data

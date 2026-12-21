@@ -26,6 +26,7 @@ FILES = sorted(
         "README.md",
         ".python-version",
         "docs/training.md",
+        "docs/4b-training.md",
         "docs/data.md",
         "docs/modal.md",
         "docs/collaboration.md",

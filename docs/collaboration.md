@@ -2,7 +2,7 @@
 
 ## ReFocus 实验
 
-4B 用原有 GRPO 管线独立训练。第一轮根据区域标签直答或选择一次编辑，第二轮看到原图、编辑图、
+4B 用SFT → GRPO 管线独立训练。第一轮根据区域标签直答或选择一次编辑，第二轮看到原图、编辑图、
 工具名称和所选标签后回答。奖励取自 4B 自己的最终答案，8B 只在协同评测时读图。
 训练和评测均不加额外系统提示词。完整英文提示词在 [vtool.py](../train/vtool.py)。
 
@@ -17,18 +17,18 @@ uv run --locked --extra gpu python train/download_4b.py
 ```
 
 以下示例使用单张 RTX 6000 Ada 48 GB。训练机只加载 4B。
-预览不需要权重或 GPU。先检查 4 步生成记录和工具返回图，再开始正式训练。
+预览不需要权重或 GPU。先检查 SFT 和 4 步 GRPO 的生成记录和工具返回图，再开始正式训练。
 
 ```bash
 planner=models/Qwen3-VL-4B-Instruct
-opts=(--gpus 0 --strategy grpo)
+opts=(--gpus 0)
 MODEL="$planner" uv run --no-project --python 3.11 bash train/run.sh smoke \
   "${opts[@]}" --memory 48 --dry-run
 MODEL="$planner" uv run --locked --extra gpu bash train/run.sh smoke "${opts[@]}"
 MODEL="$planner" uv run --locked --extra gpu bash train/run.sh full "${opts[@]}"
 ```
 
-4B 输出目录包含模型名。独立评测 4B 时，给 `train/eval.py` 同时传入
+4B 的两个阶段分别保存适配器。独立评测 4B 时，给 `train/eval.py` 同时传入
 `--model "$planner"` 和该模型训练出的 `--adapter`。8B 保持冻结。
 
 ### 三组配对评测
@@ -38,7 +38,7 @@ MODEL="$planner" uv run --locked --extra gpu bash train/run.sh full "${opts[@]}"
 省略 `--adapter` 可在训练前只跑前两组。首次指定新输出目录。
 
 ```bash
-ADAPTER=/实际路径/4B实验/checkpoint-625
+ADAPTER=/实际路径/4B实验/grpo/checkpoint-625
 uv run --locked --extra gpu python train/eval_collab.py \
   --adapter "$ADAPTER" --split chart_val --limit 64 --image-tokens 896 \
   --batch-size 4 --system "" --out outputs/collab/val64
@@ -77,20 +77,6 @@ done
 模型检查使用路径、文件大小及修改时间，不逐字节校验权重或原图。
 单模型结果旁保存 `*.jsonl.config.json`，协同结果目录中保存 `config.json`。
 缺配置或中断产生不完整行时请保留原始记录，检查最后一行或改用新目录。
-
-### 可选的冷启动提示词
-
-若持续全直答，可以离线让 8B 生成候选动作，经原工具执行后再读图验证。
-仅从训练集筛选，不能用测试答案构造示范。当前 GRPO 入口不会自动执行 SFT。
-
-```text
-Before answering, choose ONE helpful visual edit to isolate the relevant regions.
-Return only JSON with keys "tool" ("box", "highlight", or "keep") and "ids"
-(1 to 8 unique region labels from the same axis). No explanations or answer tags.
-
-Regions: {regions_json}
-Question: {question}
-```
 
 ## 仓配双单核验
 

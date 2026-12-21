@@ -1,4 +1,4 @@
-"""Exercise the installed trainer callbacks and W&B SDK without network or GPU."""
+"""Exercise the installed trainer callbacks and SwanLab SDK without network or GPU."""
 
 import json
 import os
@@ -21,14 +21,10 @@ def main():
         patch.dict(
             os.environ,
             {
-                "WANDB_MODE": "offline",
-                "RLMTC_PROFILE": json.dumps(
-                    {"profile": "economy-2x40-transformers", "gpus": 2}
-                ),
-                "WANDB_SILENT": "true",
-                "WANDB_DIR": temp,
-                "WANDB_CACHE_DIR": temp,
-                "WANDB_DATA_DIR": temp,
+                "SWANLAB_MODE": "offline",
+                "SWANLAB_PROJECT_NAME": "RL-MTC",
+                "SWANLAB_EXPERIMENT_NAME": "offline-test",
+                "RLMTC_PROFILE": json.dumps({"profile": "sft-grpo-1x40", "gpus": 1}),
             },
         ),
     ):
@@ -51,8 +47,8 @@ def main():
         handler.on_init_end(*params)
         assert not any(isinstance(c, PrinterCallbackNew) for c in handler.callbacks)
         handler.on_train_begin(*params)
-        assert json.loads((output / "profile.json").read_text())["gpus"] == 2
-        assert monitor.run is not None and monitor.run.config["gpus"] == 2
+        assert json.loads((output / "profile.json").read_text())["gpus"] == 1
+        assert monitor.run is not None and monitor.run.config["gpus"] == 1
         state.global_step += 1
         handler.on_log(
             *params,
@@ -71,10 +67,11 @@ def main():
         assert len(rows) == 2 and json.loads(rows[0])["tool_rate"] == 0.25
         summary = json.loads((output / "summary.json").read_text())
         assert summary["reward"] == 0.625 and summary["global_step"] == 26
-        history = next(output.rglob("*.wandb")).read_bytes()
+        assert summary["run_id"] == monitor.run.id
+        history = next((output / "swanlog").rglob("*.swanlab")).read_bytes()
         assert b"train/reward" in history and b"train/tool_rate" in history
         assert b"tool/box_rate" in history
-        print("Offline W&B history and summary OK")
+        print("Offline SwanLab history and summary OK")
 
 
 if __name__ == "__main__":

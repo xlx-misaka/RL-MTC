@@ -4,7 +4,7 @@ import importlib
 import sys
 from pathlib import Path
 from unittest import TestCase
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 
 def _load_modal_app():
@@ -93,7 +93,8 @@ class ModalAppHelpers(TestCase):
             ".venv",
             ".env",
             ".aws/credentials",
-            "wandb/latest-run/debug.log",
+            "swanlog/run-test/logs/debug.log",
+            ".swanlab/.netrc",
             "train/.env",
             "tests/__pycache__/a.pyc",
             "train/secret.json",
@@ -115,36 +116,37 @@ class ModalAppHelpers(TestCase):
         ):
             self.assertFalse(self.mod.ignore_upload(Path(name)), name)
 
-    def test_gpu_ids_for_count(self):
-        self.assertEqual(self.mod.gpu_ids_for_count(1), "0")
-        self.assertEqual(self.mod.gpu_ids_for_count(2), "0,1")
-        self.assertEqual(self.mod.gpu_ids_for_count(4), "0,1,2,3")
-        for bad in (0, 3, 5, -1):
-            with self.assertRaises(ValueError):
-                self.mod.gpu_ids_for_count(bad)
-
-    def test_wandb_modes(self):
-        resolve = self.mod.resolve_wandb_mode
-        self.assertEqual(resolve("auto", "wandb-secret"), "online")
+    def test_swanlab_modes(self):
+        resolve = self.mod.resolve_swanlab_mode
+        self.assertEqual(resolve("auto", "swanlab-secret"), "online")
         self.assertEqual(resolve("auto", ""), "offline")
-        self.assertEqual(resolve("offline", "wandb-secret"), "offline")
+        self.assertEqual(resolve("offline", "swanlab-secret"), "offline")
         self.assertEqual(resolve("disabled", ""), "disabled")
         for mode in ("online", "typo"):
             with self.assertRaises(ValueError):
                 resolve(mode, "")
 
-    def test_dual_gpu_profile(self):
-        cmd = self.mod.build_train_cmd(
-            "pilot", "4b", strategy="economy", gpus="0,1", memory=40
-        )
-        self.assertEqual(cmd[cmd.index("--memory") + 1], "40")
-        self.assertEqual(cmd[cmd.index("--gpus") + 1], "0,1")
-        self.assertEqual(cmd[cmd.index("--strategy") + 1], "economy")
+    def test_single_gpu_submission(self):
+        with patch.object(self.mod, "_with_runtime") as runtime:
+            for bad in ({"gpu": "A100:2"}, {"memory": 80}, {"model": "8b"}):
+                with self.assertRaises(ValueError):
+                    self.mod.main(task="train", **bad)
+            runtime.assert_not_called()
+            self.mod.main(
+                task="train",
+                stage="full",
+                memory=40,
+                swanlab_secret="swanlab-secret",
+                resume="/vol/outputs/run/sft/checkpoint-32",
+            )
+            args = runtime.return_value.remote.call_args.kwargs
+            self.assertEqual(args["swanlab_mode"], "online")
+            self.assertEqual(args["memory"], 40)
+            self.assertEqual(args["resume"], "/vol/outputs/run/sft/checkpoint-32")
+            self.assertEqual(args["stage"], "full")
 
     def test_command_builders(self):
-        train_cmd = self.mod.build_train_cmd(
-            "full", "4b", strategy="grpo", engine="vllm", gpus="0"
-        )
+        train_cmd = self.mod.build_train_cmd("full", "4b", memory=40)
         self.assertEqual(
             train_cmd,
             [
@@ -153,17 +155,10 @@ class ModalAppHelpers(TestCase):
                 "full",
                 "--model",
                 "models/Qwen3-VL-4B-Instruct",
-                "--gpus",
-                "0",
                 "--memory",
-                "auto",
-                "--strategy",
-                "grpo",
-                "--engine",
-                "vllm",
+                "40",
             ],
         )
-
         eval_cmd = self.mod.build_eval_cmd(
             model="4b",
             adapter="/vol/outputs/ckpt",
@@ -171,7 +166,7 @@ class ModalAppHelpers(TestCase):
             limit=64,
             direct=False,
             batch_size=4,
-            image_tokens=1152,
+            image_tokens=896,
             max_new_tokens=512,
             resume=True,
             out="outputs/eval/out.jsonl",

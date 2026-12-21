@@ -1,5 +1,5 @@
 """Verify PEFT/backprop on a tiny random Qwen3-VL with two scripted trajectories.
-Not a benchmark or substitute for ms-swift GRPO/vLLM on the actual checkpoint.
+Not a benchmark or substitute for ms-swift SFT and GRPO on the actual checkpoint.
 """
 
 import json

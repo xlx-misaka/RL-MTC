@@ -1,13 +1,15 @@
 [project]
 name = "rl-mtc"
 version = "0.1.0"
-description = "Qwen3-VL ReFocus visual tool GRPO on one or more GPUs"
+description = "Single-GPU Qwen3-VL-4B visual tool training with SFT and GRPO"
 requires-python = ">=3.11,<3.12"
 dependencies = ["pillow==13.0.0", "numpy==2.2.6", "pyarrow==26.0.1"]
 
 [project.optional-dependencies]
 hub = ["huggingface-hub==0.36.2", "hf-transfer==0.1.9"]
-modal = ["modal>=1.0,<2"]
+modal = [
+    "modal[api-proxy-support]>=1.0,<2",
+]
 common = [
   "ms-swift==4.6.2; sys_platform == 'linux' and platform_machine == 'x86_64'",
   "transformers==4.57.6; sys_platform == 'linux' and platform_machine == 'x86_64'",
@@ -16,7 +18,7 @@ common = [
   "qwen-vl-utils==0.0.14; sys_platform == 'linux' and platform_machine == 'x86_64'",
   "accelerate==1.16.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
   "datasets==4.8.4; sys_platform == 'linux' and platform_machine == 'x86_64'",
-  "wandb==0.26.1; sys_platform == 'linux' and platform_machine == 'x86_64'",
+  "swanlab==0.10.7; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 cpu = [
   "rl-mtc[common]; sys_platform == 'linux' and platform_machine == 'x86_64'",
@@ -27,7 +29,6 @@ gpu = [
   "rl-mtc[common]; sys_platform == 'linux' and platform_machine == 'x86_64'",
   "torch==2.9.1; sys_platform == 'linux' and platform_machine == 'x86_64'",
   "torchvision==0.24.1; sys_platform == 'linux' and platform_machine == 'x86_64'",
-  "vllm==0.16.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 
 [tool.uv]

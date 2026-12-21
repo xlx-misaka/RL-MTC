@@ -1,4 +1,4 @@
-"""ms-swift 4.6.2 external plugin for colocated GRPO."""
+"""ms-swift 4.6.2 external plugin for SFT and GRPO."""
 
 import base64
 import io

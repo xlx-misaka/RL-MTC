@@ -21,11 +21,11 @@ class Integrity(TestCase):
             (ckpt / "trainer_state.json").write_text("{}")
             weights = root / "model.safetensors"
             weights.write_bytes(b"versionA")
-            _, meta = plan("full", "grpo", "80", 1, "vllm", {})
+            _, meta = plan("full", "48", root, root, "grpo")
             meta["base_model"] = model_identity(root)
             meta["data_sha256"] = "dataset"
             (root / "profile.json").write_text(json.dumps(meta))
-            validate_resume(ckpt, {**meta, "runtime": {"vllm_max_num_seqs": 2}})
+            validate_resume(ckpt, meta)
             for key in ("learning_rate", "temperature", "beta", "top_p", "seed"):
                 changed = {**meta, "training": {**meta["training"], key: "changed"}}
                 self.assertRaisesRegex(ValueError, key, validate_resume, ckpt, changed)
@@ -39,13 +39,12 @@ class Integrity(TestCase):
             )
             for key in ("reward_sha256", "data_sha256"):
                 self.assertRaisesRegex(
-                    ValueError, key, validate_resume, ckpt, {**meta, key: "old"}, True
+                    ValueError, key, validate_resume, ckpt, {**meta, key: "old"}
                 )
             (root / "profile.json").write_text("{}")
             self.assertRaisesRegex(
                 ValueError, "Incomplete", validate_resume, ckpt, meta
             )
-            validate_resume(ckpt, meta, True)
 
     def test_download(self):
         with (

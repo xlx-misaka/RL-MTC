@@ -1,4 +1,4 @@
-"""Rank-zero GRPO reporting for the pinned ms-swift trainer."""
+"""Rank-zero SFT and GRPO reporting for the pinned ms-swift trainer."""
 
 import json
 import math
@@ -66,14 +66,14 @@ class TrainingMonitor(TrainerCallback):
             "start_step": self.start_step,
             "max_steps": state.max_steps,
         }
-        mode = os.environ.get("WANDB_MODE", "disabled")
+        mode = os.environ.get("SWANLAB_MODE", "disabled")
         stage = os.environ.get("RLMTC_STAGE", "grpo")
         model = kwargs["model"]
         total = sum(p.numel() for p in model.parameters())
         trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
         emit("MODEL", f"trainable={trainable:,} / {total:,} ({trainable / total:.3%})")
         if mode != "disabled":
-            import wandb
+            import swanlab
 
             config = {
                 key: getattr(args, key, None)
@@ -101,25 +101,30 @@ class TrainingMonitor(TrainerCallback):
                 lora_alpha=int(os.environ.get("RLMTC_ALPHA", "64")),
             )
             config.update(profile)
-            self.run = wandb.init(
-                project=os.environ.get("WANDB_PROJECT", "RL-MTC"),
-                name=os.getenv("WANDB_NAME")
-                or f"{stage}-{profile.get('profile', 'grpo')}-{self.output.name}",
-                dir=str(self.output.resolve()),
-                config=config,
-                settings=wandb.Settings(
-                    console="off", disable_git=True, save_code=False
+            settings = swanlab.Settings(
+                interactive=False,
+                terminal=swanlab.Settings.Terminal(proxy_type="none"),
+                probe=swanlab.Settings.Probe(
+                    git=False, runtime=False, requirements=False
                 ),
             )
-            self.run.define_metric("train/*", step_metric="global_step")
-            self.run.define_metric("tool/*", step_metric="global_step")
+            self.run = swanlab.init(
+                project=os.environ.get("SWANLAB_PROJECT_NAME", "RL-MTC"),
+                name=os.getenv("SWANLAB_EXPERIMENT_NAME")
+                or f"{stage}-{profile.get('profile', 'grpo')}-{self.output.parent.name}",
+                log_dir=str(self.output.resolve() / "swanlog"),
+                mode="online" if mode == "online" else "offline",
+                on_online_error="raise",
+                config=config,
+                settings=settings,
+            )
             self.summary["run_id"] = self.run.id
-            if self.run.offline:
-                emit("W&B", f"offline | wandb sync {Path(self.run.dir).parent}")
+            if mode == "offline":
+                emit("SwanLab", f"offline | swanlab sync {self.run.dir}")
             else:
-                emit("W&B", self.run.url)
+                emit("SwanLab", self.run.url)
         else:
-            emit("W&B", "disabled")
+            emit("SwanLab", "disabled")
         emit("READY", f"step {state.global_step}/{state.max_steps} | {self.output}")
         self.start_time = time.time()
 
@@ -147,13 +152,11 @@ class TrainingMonitor(TrainerCallback):
         if self.run is not None:
             self.run.log(
                 {
-                    "global_step": state.global_step,
-                    **{
-                        k if k.startswith("tool/") else f"train/{k}": v
-                        for k, v in metrics.items()
-                        if k not in invalid
-                    },
-                }
+                    k if k.startswith("tool/") else f"train/{k}": v
+                    for k, v in metrics.items()
+                    if k not in invalid
+                },
+                step=state.global_step,
             )
         if "train_runtime" not in row:
             emit("TRAIN", format_step(state.global_step, state.max_steps, row))
@@ -170,7 +173,6 @@ class TrainingMonitor(TrainerCallback):
         emit("FINAL", format_step(state.global_step, state.max_steps, self.summary))
         path.write_text(json.dumps(self.summary, indent=2) + "\n", encoding="utf-8")
         if self.run is not None:
-            self.run.summary.update(self.summary)
             self.run.finish()
         emit(
             "DONE",

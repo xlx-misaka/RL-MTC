@@ -25,6 +25,7 @@ RUNTIME_FILES = {
     "train/checkpoint.py",
     "train/compare.py",
     "train/download_4b.py",
+    "train/demos.py",
     "train/eval.py",
     "train/eval_collab.py",
     "train/eval_state.py",

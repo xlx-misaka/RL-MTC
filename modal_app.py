@@ -72,28 +72,21 @@ def resolve_model_dir(model: str) -> str:
     return MODEL_ALIASES.get(key, model.strip())
 
 
-def gpu_ids_for_count(count: int) -> str:
-    if count not in (1, 2, 4, 8):
-        raise ValueError(f"Unsupported GPU count: {count}. Expected 1, 2, 4, or 8.")
-    return ",".join(str(i) for i in range(count))
-
-
-def resolve_wandb_mode(mode: str, secret: str) -> str:
+def resolve_swanlab_mode(mode: str, secret: str) -> str:
     if mode == "auto":
         return "online" if secret.strip() else "offline"
     if mode not in {"online", "offline", "disabled"}:
-        raise ValueError("Choose auto, online, offline or disabled for --wandb-mode")
+        raise ValueError("Choose auto, online, offline or disabled for --swanlab-mode")
     if mode == "online" and not secret.strip():
-        raise ValueError("Online W&B requires --wandb-secret containing WANDB_API_KEY")
+        raise ValueError(
+            "Online SwanLab requires --swanlab-secret containing SWANLAB_API_KEY"
+        )
     return mode
 
 
 def build_train_cmd(
     stage: str,
     model: str,
-    strategy: str = "grpo",
-    engine: str = "auto",
-    gpus: str = "0",
     memory: int = 0,
 ) -> list[str]:
     check_planner_path(resolve_model_dir(model))
@@ -103,14 +96,8 @@ def build_train_cmd(
         stage,
         "--model",
         resolve_model_dir(model),
-        "--gpus",
-        gpus,
         "--memory",
         str(memory) if memory else "auto",
-        "--strategy",
-        strategy,
-        "--engine",
-        engine,
     ]
 
 
@@ -248,10 +235,10 @@ def _run_checked(
     timeout=3600,
     volumes={VOLUME_MOUNT: VOLUME},
 )
-def prep_data(table_repeat: int = 3) -> None:
+def prep_data() -> None:
     _link_volume()
     _run_checked(["python", "prep/fetch.py"])
-    _run_checked(["python", "prep/build.py", "--table-repeat", str(table_repeat)])
+    _run_checked(["python", "prep/build.py"])
 
 
 @app.function(
@@ -326,48 +313,33 @@ def train_job(
     stage: str = "smoke",
     model: str = "4b",
     memory: int = 0,
-    strategy: str = "grpo",
-    engine: str = "auto",
     image_tokens: int = 0,
-    seqs: int = 0,
-    vllm_mem: float = 0.0,
-    gen_batch: int = 0,
     resume: str = "",
-    allow_legacy_resume: bool = False,
-    wandb_mode: str = "offline",
-    wandb_project: str = "RL-MTC",
-    wandb_name: str = "",
+    swanlab_mode: str = "offline",
+    swanlab_project: str = "RL-MTC",
+    swanlab_name: str = "",
 ) -> None:
-    if wandb_mode == "online" and not os.environ.get("WANDB_API_KEY", "").strip():
-        raise ValueError("The Modal Secret must contain WANDB_API_KEY")
+    if swanlab_mode == "online" and not os.environ.get("SWANLAB_API_KEY", "").strip():
+        raise ValueError("The Modal Secret must contain SWANLAB_API_KEY")
     import torch
 
     _link_volume()
     count = torch.cuda.device_count()
-    gpus = gpu_ids_for_count(count)
+    if count != 1:
+        raise ValueError("Training requires one GPU")
     env = {
         **os.environ,
         "MODEL": resolve_model_dir(model),
-        "WANDB_MODE": wandb_mode,
-        "WANDB_PROJECT": wandb_project,
+        "SWANLAB_MODE": swanlab_mode,
+        "SWANLAB_PROJECT_NAME": swanlab_project,
     }
-    if wandb_name:
-        env["WANDB_NAME"] = wandb_name
+    if swanlab_name:
+        env["SWANLAB_EXPERIMENT_NAME"] = swanlab_name
     if image_tokens > 0:
         env["IMAGE_MAX_TOKEN_NUM"] = str(image_tokens)
-    if seqs > 0:
-        env["SEQS"] = str(seqs)
-    if vllm_mem > 0:
-        env["VLLM_MEM"] = str(vllm_mem)
-    if gen_batch > 0:
-        env["GEN_BATCH"] = str(gen_batch)
     if resume:
         env["RESUME"] = resume
-    cmd = build_train_cmd(
-        stage, model, strategy=strategy, engine=engine, gpus=gpus, memory=memory
-    )
-    if allow_legacy_resume:
-        cmd.append("--allow-legacy-resume")
+    cmd = build_train_cmd(stage, model, memory=memory)
     _run_checked(cmd, env=env)
 
 
@@ -464,10 +436,10 @@ def eval_collab_job(
     _run_checked(cmd)
 
 
-def _with_runtime(fn, gpu: str, wandb_secret: str = "", hf_secret: str = ""):
+def _with_runtime(fn, gpu: str, swanlab_secret: str = "", hf_secret: str = ""):
     secrets = []
-    if wandb_secret:
-        secrets.append(modal.Secret.from_name(wandb_secret))
+    if swanlab_secret:
+        secrets.append(modal.Secret.from_name(swanlab_secret))
     if hf_secret:
         secrets.append(modal.Secret.from_name(hf_secret))
     return (
@@ -490,14 +462,8 @@ def main(
     reader: str = "8b",
     workers: int = 8,
     revision_4b: str = "",
-    table_repeat: int = 3,
     stage: str = "smoke",
-    strategy: str = "grpo",
-    engine: str = "auto",
     image_tokens: int = 0,
-    seqs: int = 0,
-    vllm_mem: float = 0.0,
-    gen_batch: int = 0,
     adapter: str = "",
     split: str = "chart_val",
     limit: int = 0,
@@ -505,17 +471,16 @@ def main(
     batch_size: int = 4,
     max_new_tokens: int = 512,
     resume: str = "",
-    allow_legacy_resume: bool = False,
     resume_eval: bool = False,
     out: str = "",
-    wandb_mode: str = "auto",
-    wandb_project: str = "RL-MTC",
-    wandb_name: str = "",
-    wandb_secret: str = "",
+    swanlab_mode: str = "auto",
+    swanlab_project: str = "RL-MTC",
+    swanlab_name: str = "",
+    swanlab_secret: str = "",
     hf_secret: str = "",
 ) -> None:
     if task == "prep":
-        prep_data.remote(table_repeat=table_repeat)
+        prep_data.remote()
     elif task == "download":
         fn = download_models
         if hf_secret:
@@ -525,33 +490,24 @@ def main(
         _with_runtime(preflight_job, gpu=gpu, hf_secret=hf_secret).remote(model=model)
     elif task == "train":
         check_planner_path(resolve_model_dir(model))
-        wandb_mode = resolve_wandb_mode(wandb_mode, wandb_secret)
+        swanlab_mode = resolve_swanlab_mode(swanlab_mode, swanlab_secret)
         if memory and str(memory) not in TRAINING_CONFIG["hardware"]:
             raise ValueError("Unsupported per-GPU --memory tier")
-        if (
-            stage not in TRAINING_CONFIG["stages"]
-            or strategy not in TRAINING_CONFIG["strategies"]
-        ):
-            raise ValueError("Unknown training stage or strategy")
-        if engine not in {"auto", "transformers", "vllm"}:
-            raise ValueError("Unsupported training engine")
+        if stage not in TRAINING_CONFIG["stages"]:
+            raise ValueError("Unknown training stage")
+        if ":" in gpu and gpu.split(":")[-1] != "1":
+            raise ValueError("Training requires one GPU")
         _with_runtime(
-            train_job, gpu=gpu, wandb_secret=wandb_secret, hf_secret=hf_secret
+            train_job, gpu=gpu, swanlab_secret=swanlab_secret, hf_secret=hf_secret
         ).remote(
             stage=stage,
             model=model,
             memory=memory,
-            strategy=strategy,
-            engine=engine,
             image_tokens=image_tokens,
-            seqs=seqs,
-            vllm_mem=vllm_mem,
-            gen_batch=gen_batch,
             resume=resume,
-            allow_legacy_resume=allow_legacy_resume,
-            wandb_mode=wandb_mode,
-            wandb_project=wandb_project,
-            wandb_name=wandb_name,
+            swanlab_mode=swanlab_mode,
+            swanlab_project=swanlab_project,
+            swanlab_name=swanlab_name,
         )
     elif task == "validate":
         if not run_dir:

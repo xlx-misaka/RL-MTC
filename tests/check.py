@@ -6,13 +6,56 @@ import io
 import json
 from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PIL import Image
 
+from train.demos import action, build
 from train.vtool import apply_edit, parse, prompt, regions, reward
 
 
+def check_demos(data):
+    pool = {
+        row["id"]: row
+        for row in map(json.loads, (data / "pilot_5000.jsonl").read_text().splitlines())
+    }
+    with TemporaryDirectory() as folder:
+        dest = Path(folder)
+        assert build(data, dest, smoke=True) == 32
+        manifest = (dest / "manifest.jsonl").read_text().splitlines()
+        examples = (dest / "sft.jsonl").read_text().splitlines()
+        assert len(manifest) == 32
+        for record, example in zip(
+            map(json.loads, manifest), map(json.loads, examples), strict=True
+        ):
+            row = pool[record["id"]]
+            assert action({**row, "solution": "unrelated"}) == (
+                record["action"],
+                record["ids"],
+            )
+            msgs = example["messages"]
+            assert msgs[0]["content"] == prompt(row)
+            assert reward(msgs[-1]["content"], row["solution"]) == 1
+            assert [m["role"] for m in msgs] == ["user", "assistant"] * len(
+                example["images"]
+            )
+            if record["action"] == "direct":
+                assert len(msgs) == 2
+                continue
+            assert len(msgs) == 4
+            boxes = regions(row)
+            call = parse(msgs[1]["content"], boxes)
+            assert call == {"tool": record["action"], "ids": record["ids"]}
+            with (
+                Image.open(example["images"][0]) as source,
+                Image.open(example["images"][1]) as edit,
+            ):
+                assert edit.tobytes() == apply_edit(source, boxes, call).tobytes()
+    print("SFT demonstrations OK")
+
+
 def check(data, swift):
+    check_demos(data)
     assert reward("<answer>1,000</answer>", "1000.0") == 1
     assert reward("1%", "1") == reward("answer 2", "2") == 0
     assert reward('{"tool":"box","ids":["X1"]}', "1") == 0

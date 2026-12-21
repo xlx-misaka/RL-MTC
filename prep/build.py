@@ -1,6 +1,5 @@
 """VTool only. Keep all chart rows, reproduce VTool's table key precedence & split."""
 
-import argparse
 import hashlib
 import io
 import json
@@ -188,11 +187,6 @@ def _has_valid_box(meta):
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser()
-    cli.add_argument("--table-repeat", type=int, default=3)
-    args = cli.parse_args()
-    if args.table_repeat < 1:
-        raise ValueError("--table-repeat must be >= 1")
     for path, x, _ in sources():
         verify(path, x)
     train = tables()
@@ -206,25 +200,16 @@ if __name__ == "__main__":
         for r in train
         if r["images"][0] not in blocked and _has_valid_box(r["metadata"])
     ]
-    pilot = []
-    for rep in range(args.table_repeat):
-        for r in valid_tables:
-            item = dict(r)
-            if rep > 0:
-                item["id"] = f"{r['id']}-r{rep}"
-            pilot.append(item)
-    if len(pilot) >= 5000:
-        pilot = pilot[:5000]
-    else:
-        random.Random(42).shuffle(chart)
-        for r in chart:
-            if not _has_valid_box(r["metadata"]):
-                continue
-            if r["images"][0] not in blocked:
-                pilot.append(r)
-                blocked.add(r["images"][0])
-                if len(pilot) == 5000:
-                    break
+    pilot = valid_tables[:5000]
+    random.Random(42).shuffle(chart)
+    for r in chart:
+        if len(pilot) == 5000:
+            break
+        if _has_valid_box(r["metadata"]) and r["images"][0] not in blocked:
+            pilot.append(r)
+            blocked.add(r["images"][0])
+    if len(pilot) != 5000:
+        raise ValueError("Not enough training examples")
     random.Random(42).shuffle(pilot)
     write("pilot_5000", pilot)
     write("smoke_32", pilot[:32])

@@ -1,12 +1,7 @@
 {
   "base": {
-    "rlhf_type": "grpo",
     "disable_tqdm": "true",
     "callbacks": "rlmtc_monitor",
-    "reward_funcs": "refocus_match",
-    "multi_turn_scheduler": "refocus_one_edit",
-    "max_turns": "2",
-    "remove_unused_columns": "false",
     "split_dataset_ratio": "0",
     "loss_scale": "default",
     "tuner_type": "lora",
@@ -17,24 +12,45 @@
     "torch_dtype": "bfloat16",
     "bf16": "true",
     "gradient_checkpointing": "true",
-    "learning_rate": "5e-6",
     "warmup_ratio": "0.03",
-    "beta": "0.01",
     "max_grad_norm": "1",
     "max_length": "4096",
-    "max_completion_length": "512",
-    "completion_length_limit_scope": "per_round",
     "system": "",
-    "temperature": "1.0",
-    "top_p": "0.95",
     "per_device_train_batch_size": "1",
     "seed": "42",
     "data_seed": "42",
     "logging_steps": "1",
-    "log_completions": "true",
     "save_total_limit": "12",
     "save_only_model": "false",
-    "report_to": "none"
+    "report_to": "none",
+    "lora_rank": 32,
+    "lora_alpha": 64,
+    "add_version": "false",
+    "load_args": "false"
+  },
+  "sft": {
+    "learning_rate": "2e-5",
+    "gradient_accumulation_steps": 16,
+    "num_train_epochs": 1
+  },
+  "grpo": {
+    "rlhf_type": "grpo",
+    "reward_funcs": "refocus_match",
+    "multi_turn_scheduler": "refocus_one_edit",
+    "max_turns": "2",
+    "remove_unused_columns": "false",
+    "learning_rate": "5e-6",
+    "beta": "0.01",
+    "max_completion_length": "512",
+    "completion_length_limit_scope": "per_round",
+    "temperature": "1.0",
+    "top_p": "0.95",
+    "log_completions": "true",
+    "loss_type": "grpo",
+    "num_generations": 4,
+    "generation_batch_size": 4,
+    "gradient_accumulation_steps": 32,
+    "use_vllm": "false"
   },
   "stages": {
     "smoke": [
@@ -54,56 +70,7 @@
     ]
   },
   "hardware": {
-    "40": {
-      "engine": "transformers",
-      "image_tokens": 768,
-      "memory": 0.35,
-      "sequences": 2
-    },
-    "48": {
-      "engine": "transformers",
-      "image_tokens": 896,
-      "memory": 0.4,
-      "sequences": 4
-    },
-    "80": {
-      "engine": "vllm",
-      "image_tokens": 1152,
-      "memory": 0.4,
-      "sequences": 4
-    },
-    "96": {
-      "engine": "vllm",
-      "image_tokens": 1152,
-      "memory": 0.4,
-      "sequences": 4
-    }
-  },
-  "strategies": {
-    "grpo": {
-      "loss_type": "grpo",
-      "num_generations": 4,
-      "lora_rank": 32,
-      "lora_alpha": 64
-    },
-    "economy": {
-      "loss_type": "grpo",
-      "num_generations": 2,
-      "lora_rank": 16,
-      "lora_alpha": 32
-    },
-    "dr_grpo": {
-      "loss_type": "dr_grpo",
-      "scale_rewards": "none",
-      "num_generations": 4,
-      "lora_rank": 32,
-      "lora_alpha": 64
-    },
-    "grpo8": {
-      "loss_type": "grpo",
-      "num_generations": 8,
-      "lora_rank": 32,
-      "lora_alpha": 64
-    }
+    "40": 768,
+    "48": 896
   }
 }

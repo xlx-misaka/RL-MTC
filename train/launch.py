@@ -1,14 +1,21 @@
-"""Resolve one single-node Swift job before starting any workers."""
+"""Run single-GPU Qwen3-VL-4B SFT followed by GRPO."""
 
 import argparse
-import hashlib
 import json
+import math
 import os
 import shlex
+import subprocess
+import tempfile
 from pathlib import Path
 
 from train import PLANNER, check_planner_path
-from train.checkpoint import model_identity, record_settings, validate_resume
+from train.checkpoint import (
+    fingerprint,
+    model_identity,
+    record_settings,
+    validate_resume,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = json.loads((ROOT / "train/profiles.json").read_text(encoding="utf-8"))
@@ -17,7 +24,7 @@ CONFIG = json.loads((ROOT / "train/profiles.json").read_text(encoding="utf-8"))
 def gpu_ids(value):
     ids = [item.strip() for item in value.split(",")]
     if (
-        len(ids) not in (1, 2, 4, 8)
+        len(ids) != 1
         or len(set(ids)) != len(ids)
         or not all(
             (i.isascii() and i.isdecimal() and str(int(i)) == i)
@@ -25,7 +32,7 @@ def gpu_ids(value):
             for i in ids
         )
     ):
-        raise ValueError("Select 1, 2, 4 or 8 distinct GPUs, e.g. --gpus 0,1")
+        raise ValueError("Select one GPU, e.g. --gpus 0")
     return ids
 
 
@@ -48,236 +55,254 @@ def detect(ids):
 
 
 def tier_for(size):
-    # Allow for reserved memory on nominal 40/48/80/96 GB cards.
+    # Allow for reserved memory on nominal 40/48 GB cards.
     for tier in sorted(CONFIG["hardware"], key=int, reverse=True):
         if size >= int(tier) * 0.94:
             return tier
     raise ValueError("No BF16 training preset below the 40 GB class")
 
 
-def plan(stage, strategy, tier, count, engine, env):
-    hardware = CONFIG["hardware"][tier]
-    policy = CONFIG["strategies"][strategy]
-    split, steps, save = CONFIG["stages"][stage]
-    backend = hardware["engine"] if engine == "auto" else engine
-    fast = backend == "vllm"
-    if fast and "memory" not in hardware:
-        raise ValueError("Use transformers on 40/48 GB profiles")
-    if not fast and ("SEQS" in env or "VLLM_MEM" in env):
-        raise ValueError("Unset SEQS and VLLM_MEM for transformers")
-    generations = policy["num_generations"]
-    batch = 8 * generations
-    micro = count * int(CONFIG["base"]["per_device_train_batch_size"])
-    default_gen = max(micro, generations, 8 if fast else 0)
-    gen = int(env.get("GEN_BATCH", default_gen))
-    tokens = int(env.get("IMAGE_MAX_TOKEN_NUM", hardware["image_tokens"]))
-    if gen <= 0 or gen % generations or gen % micro or batch % gen:
-        raise ValueError(
-            f"GEN_BATCH must be a positive multiple of {generations} and {micro}, dividing {batch}"
-        )
-    if not 1 <= tokens <= 1152:
-        raise ValueError(
-            "IMAGE_MAX_TOKEN_NUM must be in 1..1152 for the two-image preset"
-        )
-    name = f"{strategy}-{count}x{tier}-{backend}"
-    model = Path(env.get("MODEL", ROOT / PLANNER)).resolve()
+def plan(stage, tier, model, run, phase, examples=1000):
+    model = Path(model).resolve()
     check_planner_path(model)
-    config = model / "config.json"
-    if config.is_file():
-        # Also catch the 8B reader copied into a custom directory.
-        cfg = json.loads(config.read_bytes())
-        if (
-            cfg.get("model_type") == "qwen3_vl"
-            and cfg.get("text_config", {}).get("hidden_size") == 4096
-        ):
-            raise ValueError("8B is inference-only. Check the planner directory.")
-    name = f"{model.name}-{name}"
-    args = dict(CONFIG["base"], **policy)
+    cfg = model / "config.json"
+    if cfg.exists():
+        data = json.loads(cfg.read_bytes())
+        text = data.get("text_config", {})
+        if data.get("model_type") != "qwen3_vl" or (
+            text.get("hidden_size"),
+            text.get("num_hidden_layers"),
+        ) != (2560, 36):
+            raise ValueError("Expected Qwen3-VL-4B-Instruct. 8B is inference-only.")
+    split, steps, save = CONFIG["stages"][stage]
+    args = dict(CONFIG["base"], **CONFIG[phase])
+    if phase == "sft":
+        steps = math.ceil(examples / args["gradient_accumulation_steps"])
+        args["save_steps"] = math.ceil(steps / 2)
+    else:
+        args.update(max_steps=steps, save_steps=save)
     args.update(
         model=model,
         external_plugins=ROOT / "train/refocus_plugin.py",
-        dataset=ROOT / f"outputs/prepared/{split}.jsonl",
-        output_dir=ROOT / "outputs" / stage / name,
-        gradient_accumulation_steps=batch // micro,
-        generation_batch_size=gen,
-        max_steps=steps,
-        save_steps=save,
-        use_vllm=str(fast).lower(),
+        dataset=run / "prepared" / f"{phase}.jsonl",
+        output_dir=run / phase,
     )
-    if fast:
-        memory = float(env.get("VLLM_MEM", hardware["memory"]))
-        seqs = int(env.get("SEQS", hardware["sequences"]))
-        if not 0 < memory < 1 or seqs < 1:
-            raise ValueError("Require 0 < VLLM_MEM < 1 and SEQS >= 1")
-        args.update(
-            vllm_mode="colocate",
-            vllm_gpu_memory_utilization=memory,
-            vllm_max_model_len=args["max_length"],
-            vllm_max_num_seqs=seqs,
-            vllm_limit_mm_per_prompt='{"image":2,"video":0}',
+    tokens = int(os.getenv("IMAGE_MAX_TOKEN_NUM", CONFIG["hardware"][tier]))
+    if not 1 <= tokens <= CONFIG["hardware"][tier]:
+        raise ValueError(
+            f"IMAGE_MAX_TOKEN_NUM must be in 1..{CONFIG['hardware'][tier]}"
         )
-    if env.get("RESUME"):
-        args["resume_from_checkpoint"] = Path(env["RESUME"]).resolve()
-    meta = {
-        "profile": name,
-        "strategy": strategy,
-        "gpus": count,
-        "memory_tier": int(tier),
-        "engine": backend,
-        "image_tokens": tokens,
-        "trajectories_per_step": batch,
-        "num_generations": generations,
-        "gradient_accumulation_steps": args["gradient_accumulation_steps"],
-        "loss_type": policy["loss_type"],
-        "scale_rewards": policy.get("scale_rewards", "group"),
-        "generation_batch_size": gen,
-        "lora_rank": policy["lora_rank"],
-        "lora_alpha": policy["lora_alpha"],
+    meta: dict = {
+        "profile": f"sft-grpo-1x{tier}",
+        "phase": phase,
         "stage": stage,
         "split": split,
+        "gpus": 1,
+        "memory_tier": int(tier),
+        "image_tokens": tokens,
+        "steps": steps,
+        "sft_examples": examples,
+        "engine": "transformers",
     }
     record_settings(args, meta)
     return args, meta
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", nargs="?", default="smoke", choices=CONFIG["stages"])
-    parser.add_argument(
-        "--gpus",
-        default=os.getenv("CUDA_VISIBLE_DEVICES", "0").split(",")[0],
-        help="GPU IDs, e.g. 0,1 (default: first visible GPU)",
+def command(phase, args):
+    return [
+        "swift",
+        "sft" if phase == "sft" else "rlhf",
+        *[item for k, v in args.items() for item in ("--" + k, str(v))],
+    ]
+
+
+def adapter_identity(path, step):
+    state = json.loads((path / "trainer_state.json").read_bytes())
+    config = json.loads((path / "adapter_config.json").read_bytes())
+    weights = path / "adapter_model.safetensors"
+    if (
+        state["global_step"] != step
+        or state["max_steps"] != step
+        or config.get("r") != CONFIG["base"]["lora_rank"]
+        or config.get("lora_alpha") != CONFIG["base"]["lora_alpha"]
+        or not weights.stat().st_size
+    ):
+        raise ValueError(f"Invalid SFT checkpoint: {path}")
+    return {
+        "weights": fingerprint(weights),
+        "config": fingerprint(path / "adapter_config.json"),
+    }
+
+
+def launch(phase, args, meta, preview):
+    cmd = command(phase, args)
+    label = f"{meta['stage']}-{phase}"
+    print(
+        f"[{phase.upper():5}] {meta['profile']} | steps={meta['steps']} | accum={args['gradient_accumulation_steps']} | image tokens={meta['image_tokens']} | {args['output_dir']}",
+        flush=True,
     )
-    parser.add_argument(
-        "--memory",
-        choices=["auto", *CONFIG["hardware"]],
-        help="per GPU, GB (default: up to 48 for one GPU, auto for multiple)",
-    )
-    parser.add_argument(
-        "--model",
-        default=os.environ.get("MODEL", PLANNER),
-        help="Local Qwen3-VL-4B planner directory (overrides MODEL)",
-    )
-    parser.add_argument("--strategy", default="grpo", choices=CONFIG["strategies"])
-    parser.add_argument(
-        "--engine", default="auto", choices=["auto", "vllm", "transformers"]
-    )
-    parser.add_argument(
-        "--dry-run", action="store_true", help="preview without CUDA or training"
-    )
-    parser.add_argument(
-        "--allow-legacy-resume",
-        action="store_true",
-        help="Allow missing legacy profile fields after manual verification",
-    )
-    cli = parser.parse_args()
-    try:
-        ids = gpu_ids(cli.gpus)
-        os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(ids)
-        tier = cli.memory or ("48" if len(ids) == 1 else "auto")
-        if cli.dry_run:
-            if tier == "auto":
-                parser.error("Specify --memory for a hardware-free preview")
-        else:
-            available = tier_for(detect(ids))
-            if tier == "auto" or (cli.memory is None and int(available) < int(tier)):
-                tier = available
-            elif int(tier) > int(available):
-                parser.error(f"Smallest GPU only supports the {available} GB profile")
-        args, meta = plan(
-            cli.stage,
-            cli.strategy,
-            tier,
-            len(ids),
-            cli.engine,
-            {**os.environ, "MODEL": cli.model},
-        )
-    except ValueError as exc:
-        parser.error(str(exc))
-    data = Path(os.getenv("DATA", "data/vtool")).resolve()
-    source = data / (meta["split"] + ".jsonl")
-    if not source.is_file() and not cli.dry_run:
-        parser.error(f"Missing training data: {source}")
-    if source.is_file():
-        meta["data_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
-        meta["tools_sha256"] = hashlib.sha256(
-            (ROOT / "train/vtool.py").read_bytes()
-        ).hexdigest()
-        identity = meta["data_sha256"] + meta["tools_sha256"] + str(data)
-        suffix = hashlib.sha256(identity.encode()).hexdigest()[:16]
-        args["dataset"] = args["dataset"].with_stem(f"{meta['split']}-{suffix}")
-    os.environ.update(
-        NPROC_PER_NODE=str(len(ids)),
+    env = dict(
+        os.environ,
         IMAGE_MAX_TOKEN_NUM=str(meta["image_tokens"]),
-        RLMTC_STAGE=cli.stage,
+        RLMTC_PROFILE=json.dumps(meta),
+        RLMTC_STAGE=label,
         RLMTC_MODEL=args["model"].name,
         RLMTC_RANK=str(args["lora_rank"]),
         RLMTC_ALPHA=str(args["lora_alpha"]),
     )
-    print("=" * 72)
-    print(f"  RL-MTC  /  ReFocus LoRA  /  {cli.stage}  /  {meta['profile']}")
-    print("=" * 72)
-    print(
-        f"[INIT ] {args['model'].name} | steps={args['max_steps']} | save={args['save_steps']} | W&B={os.getenv('WANDB_MODE', 'disabled')}"
-    )
-    print(
-        f"[BATCH] GPUs={cli.gpus} | accum={args['gradient_accumulation_steps']} | trajectories={meta['trajectories_per_step']} | samples/question={args['num_generations']}"
-    )
-    print(
-        f"[GEN  ] {meta['engine']} | batch={args['generation_batch_size']} | image tokens={meta['image_tokens']}"
-    )
-    command = ["swift", "rlhf"]
-    for key, value in args.items():
-        command.extend(["--" + key, str(value)])
-    if cli.dry_run:
+    env.pop("NPROC_PER_NODE", None)
+    if preview:
         print(
             shlex.join(
                 [
-                    f"{k}={os.environ[k]}"
-                    for k in (
-                        "CUDA_VISIBLE_DEVICES",
-                        "NPROC_PER_NODE",
-                        "IMAGE_MAX_TOKEN_NUM",
-                    )
+                    f"{k}={env[k]}"
+                    for k in ("CUDA_VISIBLE_DEVICES", "IMAGE_MAX_TOKEN_NUM")
                 ]
-                + command
+                + cmd
             )
         )
         return
-    model = args["model"]
-    index = model / "model.safetensors.index.json"
-    if not (model / "config.json").is_file():
-        parser.error(f"Missing model config in {model}")
-    if not (model / "model.safetensors").is_file() and (
-        not index.is_file()
-        or any(
-            not (model / s).is_file()
-            for s in set(json.loads(index.read_bytes())["weight_map"].values())
-        )
-    ):
-        parser.error(
-            f"Missing model index or shards in {model}. See README for model setup."
-        )
-    print("[CHECK] Verifying base model identity", flush=True)
-    meta["base_model"] = model_identity(model)
-    os.environ["RLMTC_PROFILE"] = json.dumps(meta)
-    if "resume_from_checkpoint" in args:
-        try:
-            validate_resume(
-                args["resume_from_checkpoint"], meta, cli.allow_legacy_resume
-            )
-        except ValueError as exc:
-            parser.error(str(exc))
-    from train.vtool import convert
+    if env.get("SWANLAB_EXPERIMENT_NAME"):
+        env["SWANLAB_EXPERIMENT_NAME"] += f"-{phase}"
+    if "resume_from_checkpoint" not in args:
+        for key in ("SWANLAB_RUN_ID", "SWANLAB_RUN_RESUME"):
+            env.pop(key, None)
+    subprocess.run(cmd, env=env, check=True)
 
-    dest = args["dataset"]
-    temporary = dest.with_suffix(f".{os.getpid()}.tmp")
+
+def pipeline(stage, tier, model, run, data, resume=None, preview=False):
+    split = CONFIG["stages"][stage][0]
+    prepared = run / "prepared"
+    examples = 32 if stage == "smoke" else 1000
+    identity = {}
+    phase = None
+    step = 0
+    profile = {}
+    if resume:
+        profile = json.loads((resume.parent / "profile.json").read_bytes())
+        phase = profile.get("phase")
+        if phase not in ("sft", "grpo"):
+            raise ValueError(
+                "Only checkpoints from this SFT + GRPO pipeline are supported"
+            )
+        state = json.loads((resume / "trainer_state.json").read_bytes())
+        step = state["global_step"]
+        if resume.name != f"checkpoint-{step}" or not 0 < step <= state["max_steps"]:
+            raise ValueError(f"Invalid checkpoint step in {resume}")
+        if phase == "grpo" and step == state["max_steps"]:
+            raise ValueError(
+                "GRPO already completed. Use train.validate to evaluate the run."
+            )
+        if preview:
+            examples = profile["sft_examples"]
+            # Command previews can check settings without reading the training data.
+            identity = {
+                k: v
+                for k, v in profile.items()
+                if k.endswith("_sha256") or k == "base_model"
+            }
+    if not preview:
+        from train.demos import build
+        from train.vtool import convert
+
+        if not (model / "config.json").is_file():
+            raise ValueError(f"Missing model config in {model}")
+        index = model / "model.safetensors.index.json"
+        shards = (
+            set(json.loads(index.read_bytes())["weight_map"].values())
+            if index.exists()
+            else {"model.safetensors"}
+        )
+        if not shards or not all((model / s).is_file() for s in shards):
+            raise ValueError("Missing model weights")
+        plan(stage, tier, model, run, "sft")
+        examples = build(data, prepared, stage == "smoke")
+        convert(data, split, prepared / "grpo.jsonl")
+        identity = {
+            "base_model": model_identity(model),
+            "data_sha256": fingerprint(data / f"{split}.jsonl"),
+            "tools_sha256": fingerprint(ROOT / "train/vtool.py"),
+            "demo_code_sha256": fingerprint(ROOT / "train/demos.py"),
+            "demo_sha256": fingerprint(prepared / "manifest.jsonl"),
+            "pool_sha256": fingerprint(data / "pilot_5000.jsonl"),
+        }
+    sft, sm = plan(stage, tier, model, run, "sft", examples)
+    grpo, gm = plan(stage, tier, model, run, "grpo", examples)
+    sm.update(identity)
+    gm.update(identity, sft_training=sm["training"])
+    parent = sft["output_dir"] / f"checkpoint-{sm['steps']}"
+    if resume:
+        if phase == "grpo":
+            parent = Path(profile["sft_checkpoint"])
+        else:
+            validate_resume(resume, sm)
+            if step == sm["steps"]:
+                parent = resume
+            else:
+                sft["resume_from_checkpoint"] = resume
+    if phase != "grpo" and parent != resume:
+        launch("sft", sft, sm, preview)
+    if not preview or phase == "grpo":
+        validate_resume(parent, sm)
+        gm.update(
+            sft_checkpoint=str(parent),
+            sft_identity=adapter_identity(parent, sm["steps"]),
+        )
+    if phase == "grpo":
+        validate_resume(resume, gm)
+        grpo["resume_from_checkpoint"] = resume
+    else:
+        grpo["adapters"] = parent
+    if not preview:
+        print(f"[SFT  ] verified | {parent}", flush=True)
+    launch("grpo", grpo, gm, preview)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("stage", nargs="?", default="smoke", choices=CONFIG["stages"])
+    parser.add_argument(
+        "--gpus",
+        default=os.getenv("CUDA_VISIBLE_DEVICES", "0").split(",")[0],
+        help="One GPU ID",
+    )
+    parser.add_argument(
+        "--memory", choices=["auto", *CONFIG["hardware"]], default="auto"
+    )
+    parser.add_argument("--model", default=os.getenv("MODEL", PLANNER), type=Path)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--resume", type=Path, default=os.getenv("RESUME"))
+    cli = parser.parse_args()
     try:
-        convert(data, meta["split"], temporary)
-        temporary.replace(dest)
-    finally:
-        temporary.unlink(missing_ok=True)
-    os.execvp(command[0], command)
+        ids = gpu_ids(cli.gpus)
+        os.environ["CUDA_VISIBLE_DEVICES"] = ids[0]
+        available = "48" if cli.dry_run else tier_for(detect(ids))
+        tier = available if cli.memory == "auto" else cli.memory
+        if int(tier) > int(available):
+            raise ValueError(f"GPU only supports the {available} GB profile")
+        base = ROOT / "outputs" / cli.stage
+        if cli.dry_run:
+            run = base / "preview"
+        else:
+            base.mkdir(exist_ok=True, parents=True)
+            run = Path(tempfile.mkdtemp(prefix=f"4b-1x{tier}-", dir=base)).resolve()
+        print(
+            f"[INIT ] 4B SFT → GRPO | {cli.stage} | SwanLab={os.getenv('SWANLAB_MODE', 'disabled')} | {run}",
+            flush=True,
+        )
+        pipeline(
+            cli.stage,
+            tier,
+            cli.model.resolve(),
+            run,
+            Path(os.getenv("DATA", "data/vtool")).resolve(),
+            cli.resume.resolve() if cli.resume else None,
+            cli.dry_run,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        parser.error(str(exc))
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(exc.returncode) from exc
 
 
 if __name__ == "__main__":

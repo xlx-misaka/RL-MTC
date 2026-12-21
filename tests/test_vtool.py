@@ -225,36 +225,19 @@ def test_posix_arcname():
     assert Path("prep", "kit.py").as_posix() == "prep/kit.py"
 
 
-def test_launch_4b_vllm_and_grpo8():
-    assert CONFIG["base"]["save_total_limit"] == "12"
-    args, meta = plan(
-        "full",
-        "grpo8",
-        "48",
-        1,
-        "vllm",
-        {"MODEL": "models/Qwen3-VL-4B-Instruct", "IMAGE_MAX_TOKEN_NUM": "1152"},
-    )
-    assert args["use_vllm"] == "true"
-    assert args["vllm_mode"] == "colocate"
-    assert args["num_generations"] == 8
-    assert args["gradient_accumulation_steps"] == 64
-    assert meta["image_tokens"] == 1152
-    for tier in ("40", "48", "80", "96"):
-        for count in (1, 2, 4, 8):
-            a, m = plan("smoke", "grpo8", tier, count, "auto", {})
-            assert (
-                a["gradient_accumulation_steps"] * count == m["trajectories_per_step"]
+def test_launch_4b():
+    assert set(CONFIG["hardware"]) == {"40", "48"}
+    for tier in CONFIG["hardware"]:
+        for phase in ("sft", "grpo"):
+            args, meta = plan(
+                "full",
+                tier,
+                Path("models/Qwen3-VL-4B-Instruct"),
+                Path("outputs"),
+                phase,
             )
-            assert m["num_generations"] == 8
-    try:
-        plan("smoke", "grpo", "40", 2, "auto", {"SEQS": "2"})
-    except ValueError:
-        pass
-    else:
-        raise AssertionError(
-            "Expected ValueError for SEQS on auto transformers profile"
-        )
+            assert args["lora_rank"] == 32
+            assert meta["steps"] == (63 if phase == "sft" else 625)
 
 
 def main():
@@ -266,7 +249,7 @@ def main():
         test_apply_edit_clamping,
         test_compare_bootstrap,
         test_posix_arcname,
-        test_launch_4b_vllm_and_grpo8,
+        test_launch_4b,
     ]
     for fn in tests:
         fn()
