@@ -1,6 +1,5 @@
 """Build reproducible demonstrations from reviewed actions and ReFocus annotations."""
 
-import argparse
 import json
 import random
 import re
@@ -17,7 +16,6 @@ from src.train.vtool import (
     prompt,
     question_text,
     regions,
-    reviewed_rows,
     reward,
 )
 
@@ -161,13 +159,9 @@ def candidates(row, reviewed, teacher):
         yield teacher["tool"], ids, "teacher"
 
 
-def build(data, dest, smoke=False):
-    data, dest = Path(data).resolve(), Path(dest).resolve()
-    quotas = SMOKE if smoke else QUOTAS
+def build(data, rows, teacher):
+    quotas = QUOTAS
     reviewed = annotations(Path(__file__).with_name("visual_review.jsonl"))
-    if not (data / "teacher.jsonl").is_file():
-        raise FileNotFoundError("Missing teacher.jsonl. Run python -m src.prep.teacher or Modal --task prep")
-    teacher = annotations(data / "teacher.jsonl")
     expected = set(reviewed)
     reserved = set()
     rng = random.Random(42)
@@ -177,8 +171,8 @@ def build(data, dest, smoke=False):
         for split in ("chart_val", "chart_test", "table_test")
         for line in (data / f"{split}.jsonl").read_text(encoding="utf-8").splitlines()
     }
-    dest.mkdir(parents=True, exist_ok=True)
-    for r in reviewed_rows(data / "pilot_5000.jsonl", dest / "sft.review.json"):
+    (data / "edits").mkdir(exist_ok=True)
+    for r in rows:
         if r["images"][0] in held:
             raise ValueError(f"Training image in evaluation split: {r['id']}")
         visual = reviewed.pop(r["id"], None)
@@ -195,7 +189,7 @@ def build(data, dest, smoke=False):
         for tool, ids, origin in candidates(r, visual, auto):
             pool[tool].append((r, ids, origin))
     if reviewed or teacher:
-        raise ValueError("Annotations outside training pool. Rebuild with python -m src.prep.teacher")
+        raise ValueError("Annotations outside training pool. Rebuild with python -m src.prep.build")
     used = set()
     demos = []
     counts = Counter()
@@ -218,7 +212,7 @@ def build(data, dest, smoke=False):
             if not gold or "<image>" in gold or not reward(answer, gold):
                 continue
             messages = [{"role": "user", "content": prompt(row)}]
-            images = [str(source)]
+            images = [row["images"][0]]
             if ids:
                 boxes = regions(row)
                 request = json.dumps({"tool": tool, "ids": ids}, separators=(",", ":"))
@@ -229,7 +223,7 @@ def build(data, dest, smoke=False):
                     edited = apply_edit(im, boxes, call)
                     if not ImageChops.difference(im.convert("RGB"), edited).getbbox():
                         continue
-                target = dest / f"{tool}-{counts[tool]:04}.png"
+                target = data / "edits" / f"{tool}-{counts[tool]:04}.png"
                 edited.save(target)
                 messages.extend(
                     [
@@ -240,7 +234,7 @@ def build(data, dest, smoke=False):
                         },
                     ]
                 )
-                images.append(str(target))
+                images.append(target.relative_to(data).as_posix())
             messages.append({"role": "assistant", "content": answer})
             demos.append(
                 (
@@ -258,22 +252,14 @@ def build(data, dest, smoke=False):
             used.add(source)
     if dict(counts) != quotas:
         raise ValueError(f"Insufficient demonstrations: {counts}")
-    if not smoke and not expected.issubset(m["id"] for m, _ in demos):
+    if not expected.issubset(m["id"] for m, _ in demos):
         raise ValueError("Missing reviewed SFT demonstrations")
     origins = Counter(m["origin"] for m, _ in demos)
     print(f"[DATA ] Sources | {dict(origins)}")
     rng.shuffle(demos)
     for i, name in enumerate(("manifest", "sft")):
-        with (dest / f"{name}.jsonl").open("w", encoding="utf-8") as f:
+        with (data / f"{name}.jsonl").open("w", encoding="utf-8") as f:
             for pair in demos:
                 print(json.dumps(pair[i], ensure_ascii=False), file=f)
-    print(f"[DATA ] SFT | {len(demos)} examples | {dict(counts)} | {dest}")
+    print(f"[DATA ] SFT | {len(demos)} examples | {dict(counts)} | {data}")
     return len(demos)
-
-
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--data", type=Path, default=Path("data/vtool"))
-    cli.add_argument("--out", type=Path, default=Path("outputs/demo-review"))
-    args = cli.parse_args()
-    build(args.data, args.out)

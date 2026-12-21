@@ -4,8 +4,8 @@ import json
 import tarfile
 from pathlib import Path
 
-EVAL_SETS = ("chart_test", "chart_val", "table_test")
-SPLITS = (*EVAL_SETS, "pilot_5000", "smoke_32", "teacher")
+EVAL_SETS = ("chart_test", "chart_val", "table_test", "table_val")
+SPLITS = (*EVAL_SETS, "grpo", "sft", "manifest")
 
 
 def package_data(target: Path, folder: Path = Path("data/vtool")) -> None:
@@ -19,21 +19,26 @@ def package_data(target: Path, folder: Path = Path("data/vtool")) -> None:
     def images(records):
         return {row["images"][0] for row in records}
 
-    pool = rows("pilot_5000")
-    if len(pool) != 5000:
-        raise ValueError("Expected 5000 training rows")
-    if rows("smoke_32") != pool[:32]:
-        raise ValueError("smoke_32 must match the first 32 training rows")
+    pool = rows("grpo")
+    demos = rows("sft")
+    manifest = rows("manifest")
+    if len(pool) != 4920 or len(demos) != 2000 or len(manifest) != len(demos):
+        raise ValueError("Unexpected curated dataset size")
     training = images(pool)
     evaluation = set().union(*(images(rows(split)) for split in EVAL_SETS))
     if training & evaluation:
         raise ValueError("Training and evaluation images overlap")
-    rows("teacher")
-    paths = sorted(training | evaluation)
+    for demo, meta in zip(demos, manifest, strict=True):
+        if demo["images"][0] != meta["image"] or meta["image"] not in training:
+            raise ValueError("SFT manifest mismatch")
+    edits = {p for row in demos for p in row["images"][1:]}
+    if any(Path(p).parent != Path("edits") for p in edits):
+        raise ValueError("Invalid SFT edit path")
+    paths = sorted(training | evaluation | edits)
     for name in paths:
         path = folder / name
         if (
-            Path(name).parent != Path("images")
+            Path(name).parent != Path("edits" if name in edits else "images")
             or not path.is_file()
             or path.is_symlink()
             or path.parent.is_symlink()

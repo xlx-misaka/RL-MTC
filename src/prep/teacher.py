@@ -7,7 +7,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from src.train.vtool import parse, question_text, regions, reviewed_rows, reward
+from src.train.vtool import parse, question_text, regions, reward
 
 # Accept one literal edit followed by display of that result.
 EDIT = re.compile(
@@ -61,10 +61,10 @@ def extract(row, raw):
     return parse(json.dumps({"tool": tool, "ids": ids}), boxes)
 
 
-def prepare(data: Path, parquet: Path):
+def prepare(rows, parquet: Path):
     import pyarrow.parquet as pq
 
-    pool = {r["id"]: r for r in reviewed_rows(data / "pilot_5000.jsonl")
+    pool = {r["id"]: r for r in rows
             if r["id"].startswith("chart_train-")}
     columns = ["id", "extra_info", "thoughts", "edited_image", "focus_areas_bbox"]
     records = []
@@ -83,16 +83,5 @@ def prepare(data: Path, parquet: Path):
                 records.append({"id": row["id"], "sha256": row_hash(row), **call})
     if pool or not records:
         raise ValueError("Incomplete ReFocus training data")
-    path = data / "teacher.jsonl"
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
-    tmp.replace(path)
-    print(f"[DATA ] {path} | {dict(Counter(r['tool'] for r in records))}")
-
-
-if __name__ == "__main__":
-    from src.prep.fetch import sources, verify
-
-    path, entry = next((p, e) for p, e, _ in sources() if p.name == "chart-train.parquet")
-    verify(path, entry)
-    prepare(Path("data/vtool"), path)
+    print(f"[DATA ] Teacher | {dict(Counter(r['tool'] for r in records))}")
+    return {r["id"]: r for r in records}

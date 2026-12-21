@@ -10,9 +10,8 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TypedDict
@@ -164,7 +163,7 @@ def plan(stage, tier, model, run, phase, examples=None, *, micro_batch=None,
         "profile": f"sft-grpo-1x{tier}",
         "phase": phase,
         "stage": stage,
-        "split": split,
+        "split": "sft" if phase == "sft" else split,
         "gpus": 1,
         "memory_tier": int(tier),
         "image_tokens": tokens,
@@ -357,59 +356,60 @@ def launch(phase, args, meta, preview):
 
 
 def prepare_data(data, prepared, split, smoke, imported_examples=None):
-    from src.train.demos import build
-    from src.train.vtool import convert
+    """Use the published rows unchanged apart from resolving portable image paths."""
+    data = data.resolve()
+    prepared.mkdir(parents=True, exist_ok=True)
+    if prepared.resolve() == data:
+        raise ValueError("Prepared directory must be separate from the dataset")
 
-    if smoke or os.getenv("RLMTC_STAGE_IMAGES") != "1":
-        examples = imported_examples or build(data, prepared, smoke)
-        convert(data, split, prepared / "grpo.jsonl")
-        return examples
+    def localize(row):
+        paths = []
+        for name in row["images"]:
+            path = Path(name)
+            if path.parent not in (Path("images"), Path("edits")) or path.name == "..":
+                raise ValueError(f"Invalid training image path: {name}")
+            paths.append(str(data / path))
+        row["images"] = paths
+        return json.dumps(row, ensure_ascii=False)
 
-    # Modal Volume reads have high per-file latency. Stage only the training
-    # images in parallel, then run the same validation and deterministic edits.
-    started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="rlmtc-") as tmp:
-        local = Path(tmp).resolve()
-        images = set()
-        splits = (
-            [split]
-            if imported_examples
-            else sorted({split, "pilot_5000", "chart_val", "chart_test", "table_test", "teacher"})
-        )
-        for name in splits:
-            index = local / f"{name}.jsonl"
-            shutil.copyfile(data / index.name, index)
-            if name in (split, "pilot_5000"):
-                for line in index.read_text(encoding="utf-8").splitlines():
-                    path = Path(json.loads(line)["images"][0])
-                    if path.is_absolute() or ".." in path.parts:
-                        raise ValueError(f"Invalid training image path: {path}")
-                    images.add(path)
+    seen = set()
+    with (data / f"{split}.jsonl").open(encoding="utf-8") as src, (
+        prepared / "grpo.jsonl"
+    ).open("w", encoding="utf-8") as dst:
+        for i, line in enumerate(src):
+            if smoke and i == 31:
+                break
+            record = json.loads(line)
+            if record["record_id"] in seen:
+                raise ValueError(f"Duplicate GRPO record: {record['record_id']}")
+            seen.add(record["record_id"])
+            print(localize(record), file=dst)
+    if len(seen) != (31 if smoke else 4920):
+        raise ValueError(f"Unexpected GRPO row count: {len(seen)}")
+    if imported_examples:
+        return imported_examples
 
-        def copy_image(path):
-            target = local / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(data / path, target)
-
-        print(f"[DATA ] Staging {len(images)} training images", flush=True)
-        with ThreadPoolExecutor(max_workers=16) as pool:
-            for i, _ in enumerate(pool.map(copy_image, sorted(images)), 1):
-                if i % 1000 == 0 or i == len(images):
-                    elapsed = time.monotonic() - started
-                    print(f"[DATA ] {i}/{len(images)} | {elapsed:.1f}s", flush=True)
-
-        examples = imported_examples or build(local, prepared, smoke)
-        convert(local, split, prepared / "grpo.jsonl")
-        # Persist only original Volume paths, never temporary container paths.
-        for phase in (("grpo",) if imported_examples else ("sft", "grpo")):
-            path = prepared / f"{phase}.jsonl"
-            rows = path.read_text(encoding="utf-8").splitlines()
-            with path.open("w", encoding="utf-8") as out:
-                for line in rows:
-                    row = json.loads(line)
-                    row["images"][0] = str(data / Path(row["images"][0]).relative_to(local))
-                    print(json.dumps(row, ensure_ascii=False), file=out)
-        return examples
+    counts = Counter()
+    quotas = SMOKE if smoke else QUOTAS
+    with (
+        (data / "sft.jsonl").open(encoding="utf-8") as src,
+        (data / "manifest.jsonl").open(encoding="utf-8") as index,
+        (prepared / "sft.jsonl").open("w", encoding="utf-8") as dst,
+        (prepared / "manifest.jsonl").open("w", encoding="utf-8") as manifest,
+    ):
+        for line, info in zip(src, index, strict=True):
+            row, meta = json.loads(line), json.loads(info)
+            tool = meta["action"]
+            if row["images"][0] != meta["image"]:
+                raise ValueError(f"SFT manifest mismatch: {meta['id']}")
+            if smoke and (meta["origin"] != "reviewed" or counts[tool] >= quotas[tool]):
+                continue
+            print(localize(row), file=dst)
+            manifest.write(info)
+            counts[tool] += 1
+    if dict(counts) != quotas:
+        raise ValueError(f"Unexpected SFT distribution: {counts}")
+    return sum(counts.values())
 
 
 def filter_grpo(prepared, data, manifest, expected_digest, multiple):
@@ -534,7 +534,7 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
             "tools_sha256": fingerprint(ROOT / "src/train/vtool.py"),
             "demo_code_sha256": fingerprint(ROOT / "src/train/demos.py"),
             "demo_sha256": imported["demo_sha256"] if imported else fingerprint(prepared / "manifest.jsonl"),
-            "pool_sha256": fingerprint(data / "pilot_5000.jsonl"),
+            "sft_data_sha256": fingerprint(data / "sft.jsonl") if not imported else imported.get("sft_data_sha256"),
         }
         if stage != "smoke":
             from src.train.vtool import table_holdout_hash

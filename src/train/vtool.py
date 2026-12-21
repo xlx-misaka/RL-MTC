@@ -1,6 +1,5 @@
 """Single optional visual action. No Python or local paths accepted from model output."""
 
-import argparse
 import hashlib
 import json
 import math
@@ -292,13 +291,12 @@ HELD_IMAGES = frozenset(TABLE_VAL.values())
 
 def table_validation(data):
     rows = {}
-    for row in map(json.loads, (data / "pilot_5000.jsonl").read_bytes().splitlines()):
-        if row["id"] in TABLE_VAL:
-            if row["images"][0] != TABLE_VAL[row["id"]] or row["id"] in rows:
-                raise ValueError("Changed or duplicate table validation record")
-            rows[row["id"]] = row
+    for row in map(json.loads, (data / "table_val.jsonl").read_bytes().splitlines()):
+        if row["images"][0] != TABLE_VAL.get(row["id"]) or row["id"] in rows:
+            raise ValueError("Changed or duplicate table validation record")
+        rows[row["id"]] = row
     if rows.keys() != TABLE_VAL.keys():
-        raise ValueError("Missing table validation records in pilot_5000")
+        raise ValueError("Missing table validation records in table_val")
     return [rows[k] for k in TABLE_VAL]
 
 
@@ -306,39 +304,30 @@ def table_holdout_hash(data):
     return hashlib.sha256(json.dumps(table_validation(data), sort_keys=True).encode()).hexdigest()
 
 
-def reviewed_rows(source, report=None):
-    """Apply audited changes only to exact training examples, never evaluation rows."""
-    source = Path(source)
-    report = Path(report) if report else None
+def reviewed_rows(rows):
+    """Apply pinned corrections once, before publishing either training phase."""
     review = json.loads(Path(__file__).with_name("review.json").read_bytes())
-    training = source.stem in {"pilot_5000", "smoke_32"}
-    changes = {}
-    with source.open(encoding="utf-8") as stream:
-        for line in stream:
-            row = json.loads(line)
-            if training and (row["id"] in TABLE_VAL or row["images"][0] in HELD_IMAGES):
+    for row in rows:
+        if row["id"] in TABLE_VAL or row["images"][0] in HELD_IMAGES:
+            continue
+        rule = review.pop(row["id"], None)
+        if rule:
+            if (row["images"][0], row["messages"][0]["content"], row["solution"]) != (
+                rule["image"], rule["question"], rule["original"]
+            ):
+                raise ValueError(f"Stale training correction for {row['id']}")
+            if rule["corrected"] is None:
                 continue
-            rule = review.get(row["id"]) if training else None
-            if rule:
-                if (row["images"][0], row["messages"][0]["content"], row["solution"]) != (
-                    rule["image"], rule["question"], rule["original"]
-                ):
-                    raise ValueError(f"Stale training correction for {row['id']}")
-                changes[row["id"]] = rule
-                if rule["corrected"] is None:
-                    continue
-                row["solution"] = rule["corrected"]
-            yield row
-    if report:
-        report.write_text(json.dumps(changes, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            row = {**row, "solution": rule["corrected"]}
+        yield row
+    if review:
+        raise ValueError(f"Unmatched corrections: {list(review)}")
 
 
-def convert(folder, split, dest):
+def convert(folder, rows):
     counts = {"rows": 0, "no_boxes": 0, "max_prompt_chars": 0}
-    dest.parent.mkdir(exist_ok=True, parents=True)
-    source = folder / (split + ".jsonl")
-    with dest.open("w", encoding="utf-8") as dst:
-        for r in reviewed_rows(source, dest.with_suffix(".review.json")):
+    with (folder / "grpo.jsonl").open("w", encoding="utf-8") as dst:
+        for r in rows:
             path = (folder / r["images"][0]).resolve(strict=True)
             boxes = regions(r)
             with Image.open(path) as im:
@@ -355,21 +344,12 @@ def convert(folder, split, dest):
             counts["max_prompt_chars"] = max(counts["max_prompt_chars"], len(text))
             ex = {
                 "messages": [{"role": "user", "content": text}],
-                "images": [str(path)],
+                "images": r["images"],
                 "solution": r["solution"],
                 "region_map": json.dumps(boxes, ensure_ascii=False),
                 "record_id": r["id"],
             }
             print(json.dumps(ex, ensure_ascii=False), file=dst)
     print(
-        f"[DATA ] {split} | rows={counts['rows']} | no_boxes={counts['no_boxes']} | max_prompt_chars={counts['max_prompt_chars']}"
+        f"[DATA ] GRPO | rows={counts['rows']} | no_boxes={counts['no_boxes']} | max_prompt_chars={counts['max_prompt_chars']}"
     )
-
-
-if __name__ == "__main__":
-    cli = argparse.ArgumentParser()
-    cli.add_argument("folder", type=Path)
-    cli.add_argument("split")
-    cli.add_argument("dest", type=Path)
-    a = cli.parse_args()
-    convert(a.folder, a.split, a.dest)

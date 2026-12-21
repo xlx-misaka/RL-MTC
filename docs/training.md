@@ -3,7 +3,7 @@
 云端提交见 [Modal](modal.md)。本地使用 Linux x86_64、Bash、uv、curl，建议预留 100 GB 磁盘。
 单卡需支持原生 BF16、40/48 GB 显存和 CUDA 12.8 版 PyTorch 驱动。
 
-首次准备数据和权重。已解压套件可跳过前两条，已有完整模型可跳过下载。
+首次准备数据和权重。已有定稿数据或已解压套件可跳过前两条，已有完整模型可跳过下载。
 
 ```bash
 uv run --locked python src/prep/fetch.py
@@ -43,7 +43,7 @@ uv run --locked --extra gpu python -m src.tests.test_turn
 
 新版训练从头运行 SFT。旧的 `--init-from-sft` 会跳过新示范，旧运行的 `--resume` 与新训练池摘要不兼容。
 
-用 `uv run --locked python -m src.train.demos --out /tmp/rlmtc-review` 单独生成预览，训练会生成自己的副本。
+直接查看 `data/vtool/` 下的定稿数据。[来源、筛选和复现方法](data.md) 中列出了各阶段数量。
 按行对照 `manifest.jsonl` 的题目、动作和 `sft.jsonl` 的图片路径。建议每个动作抽查 25 条，
 至少 23 条应保留单位、列名和比较对象。若定位错误，先复核标注和区域坐标。
 训练题只用于诊断，选模型使用留出的验证集。
@@ -138,7 +138,7 @@ uv run --no-project --python 3.11 bash src/train/run.sh smoke --dry-run
 | 查参数和来源 | `run.json` 记录提交 ID、批量、续训来源和实验名。每阶段的 `profile.json` 记录实际配置 |
 | 看结果 | `sft/summary.json`、`grpo/summary.json` 看末步与汇总，`logging.jsonl` 看逐步变化 |
 | 查工具调用 | `grpo/trajectories.jsonl` 保存题组、首轮请求、选区、回答和奖励 |
-| 查输入 | `prepared/` 保存示范清单、训练数据和编辑图 |
+| 查输入 | `prepared/` 保存本次示范清单和输入 JSONL，编辑图共用 `data/vtool/edits/` |
 | 续训或评测 | `sft/checkpoint-N/`、`grpo/checkpoint-N/` 和 `sft/merged/`。保留父目录和隐藏的 `.merged.json` |
 
 中断后指定同一规模的完整断点。续训会新建目录，校验 `complete.json`、配置、源码及数据摘要。

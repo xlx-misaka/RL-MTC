@@ -18,7 +18,6 @@ from transformers import AutoProcessor
 
 from src.weights import PLANNER
 from src.train.refocus_plugin import ReFocusReward, ReFocusTurn
-from src.train.vtool import prompt, regions
 
 
 def main():
@@ -28,13 +27,13 @@ def main():
     )
     tok = processor.tokenizer
     scheduler = ReFocusTurn(max_turns=2, tokenizer=tok)
-    row = json.loads((data / "smoke_32.jsonl").read_text(encoding="utf-8").splitlines()[0])
-    boxes = regions(row)
+    row = json.loads((data / "grpo.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    boxes = json.loads(row["region_map"])
 
     def sample():
         return OnPolicySample.from_row(
             {
-                "messages": [{"role": "user", "content": prompt(row)}],
+                "messages": [{"role": "user", "content": row["messages"][0]["content"]}],
                 "images": [str((data / row["images"][0]).resolve())],
                 "region_map": json.dumps(boxes),
                 "solution": row["solution"],

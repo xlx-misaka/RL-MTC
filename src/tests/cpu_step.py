@@ -12,7 +12,7 @@ from PIL import Image
 from transformers import AutoConfig, AutoProcessor, Qwen3VLForConditionalGeneration
 
 from src.weights import PLANNER
-from src.train.vtool import apply_edit, edited_prompt, prompt, regions, reward
+from src.train.vtool import apply_edit, edited_prompt, reward
 
 base = os.getenv("MODEL", PLANNER)
 
@@ -65,10 +65,10 @@ def main():
     )
     optim = torch.optim.AdamW(params, lr=1e-4, weight_decay=0)
     data = Path("data/vtool")
-    row = json.loads((data / "smoke_32.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    row = json.loads((data / "grpo.jsonl").read_text(encoding="utf-8").splitlines()[0])
     with Image.open(data / row["images"][0]) as src:
         im = src.convert("RGB")
-    boxes = regions(row)
+    boxes = json.loads(row["region_map"])
     action = {"tool": "box", "ids": [next(iter(boxes))]}
     edited = apply_edit(im, boxes, action)
     for i in [im, edited]:
@@ -81,7 +81,7 @@ def main():
         }
 
     msgs = [
-        user(prompt(row).removeprefix("<image>")),
+        user(row["messages"][0]["content"].removeprefix("<image>")),
         {"role": "assistant", "content": json.dumps(action)},
         user(edited_prompt(action, boxes)),
     ]

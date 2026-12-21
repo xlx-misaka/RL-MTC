@@ -74,17 +74,19 @@ class Integrity(TestCase):
             test = '{"images":["images/eval"]}\n'
             for split in EVAL_SETS:
                 (root / f"{split}.jsonl").write_text(test)
-            (root / "pilot_5000.jsonl").write_text(train * 5000)
-            smoke = root / "smoke_32.jsonl"
-            smoke.write_text(test * 32)
-            self.assertRaisesRegex(ValueError, "smoke_32", package_data, target, root)
-            smoke.write_text(train * 32)
-            (root / "teacher.jsonl").write_text('{"id":"example"}\n')
+            (root / "grpo.jsonl").write_text(train * 4920)
+            (root / "edits").mkdir()
+            (root / "edits/example.png").write_bytes(b"edit")
+            (root / "sft.jsonl").write_text('{"images":["images/train","edits/example.png"]}\n' * 2000)
+            index = root / "manifest.jsonl"
+            index.write_text('{"image":"images/eval"}\n' * 2000)
+            self.assertRaisesRegex(ValueError, "manifest", package_data, target, root)
+            index.write_text('{"image":"images/train"}\n' * 2000)
             package_data(target, root)
             with tarfile.open(target) as tar:
                 self.assertEqual(tar.getnames().count("images/train"), 1)
                 self.assertIn("images/eval", tar.getnames())
-                self.assertIn("teacher.jsonl", tar.getnames())
+                self.assertIn("edits/example.png", tar.getnames())
             (root / "chart_val.jsonl").write_text(train)
             self.assertRaisesRegex(ValueError, "overlap", package_data, target, root)
 

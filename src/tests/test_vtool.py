@@ -599,8 +599,9 @@ def test_merge_sft_cleanup_and_reuse():
                 raise AssertionError("Expected ValueError on non-merge directory")
             assert (unsafe / "notes.txt").read_text(encoding="utf-8") == "keep"
 
-            for name in ("pilot_5000", "smoke_32"):
-                (root / f"{name}.jsonl").write_text("", encoding="utf-8")
+            (root / "grpo.jsonl").write_text("".join(
+                json.dumps({"images": ["images/a.png"], "record_id": i}) + "\n" for i in range(31)
+            ))
             _, sm = plan("smoke", "48", model, root / "first", "sft", 32)
             sm["base_model"] = expected["base_model"]
             sm["demo_sha256"] = "demo"
@@ -612,16 +613,7 @@ def test_merge_sft_cleanup_and_reuse():
             def fake_launch(phase, args, meta, preview):
                 grpo_calls.append((phase, args["model"]))
 
-            def fake_demos(data, dest, smoke):
-                dest.mkdir(parents=True, exist_ok=True)
-                (dest / "manifest.jsonl").write_text("", encoding="utf-8")
-                return 32
-
-            with (
-                patch("src.train.demos.build", fake_demos),
-                patch("src.train.vtool.convert"),
-                patch("src.train.launch.launch", fake_launch),
-            ):
+            with patch("src.train.launch.launch", fake_launch):
                 pipeline("smoke", "48", model, root / "reuse", root, init_from_sft=sft_ckpt)
                 assert grpo_calls[-1] == ("grpo", target)
                 assert not (root / "reuse/sft/merged").exists()

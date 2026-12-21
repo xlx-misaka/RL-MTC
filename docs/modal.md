@@ -35,11 +35,7 @@ opts=(--gpu L40S)
 "${cli[@]}" volume put rlmtc-state models/Qwen3-VL-4B-Instruct /models/Qwen3-VL-4B-Instruct
 ```
 
-如果卷中已有相同版本的 5,000 题训练池，教师动作文件缺失或过期，可以仅上传该文件。若已有旧版文件，确认路径后加 `--force` 覆盖。已有完整新版数据或已执行新版 `--task prep` 时跳过。
-
-```bash
-"${cli[@]}" volume put rlmtc-state data/vtool/teacher.jsonl /data/vtool/teacher.jsonl
-```
+旧卷需先执行一次新版 `--task prep` 或上传完整的 `data/vtool/`。确认卷中有 `sft.jsonl`、`grpo.jsonl`、`manifest.jsonl`、`edits/` 和四份评测文件。仅更新教师动作文件无法迁移旧卷。详见[数据说明](data.md)。
 
 ## 预检和训练
 
@@ -52,7 +48,7 @@ L40S 若报告 44.4 GiB，会选择 40 GB 档。参数见 [训练规模与显存
 "${job[@]}" --task train --stage pilot "${opts[@]}"
 ```
 
-正式训练可用 `--detach` 允许本地断开。单次上限 24 小时，图片暂存和保存也计费。
+正式训练可用 `--detach` 允许本地断开。单次上限 24 小时，读取图片和保存检查点也计费。
 
 ```bash
 "${cli[@]}" run --detach -m src.modal_app --task train --stage full "${opts[@]}"

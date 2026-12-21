@@ -1,23 +1,25 @@
-"""VTool only. Keep all chart rows, reproduce VTool's table key precedence & split."""
+"""Build portable SFT, GRPO and evaluation splits from verified upstream files."""
 
 import hashlib
 import io
 import json
 import random
-import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
 import numpy as np
-import pyarrow as pa
 import pyarrow.parquet as pq
 from PIL import Image
 
-try:
-    from src.prep.fetch import raw, sources, verify
-except ImportError:
-    from fetch import raw, sources, verify
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from src.prep.fetch import raw, sources, verify
+from src.prep.teacher import prepare
+from src.train.demos import build
+from src.train.vtool import TABLE_VAL, convert, reviewed_rows, table_validation
 
 out = Path("data/vtool")
 
@@ -95,7 +97,8 @@ def charts(split):
                     "chart_" + split, len(result), r["source"], r["id"], b, q, a, meta
                 )
             )
-    write("chart_" + split, result)
+    if split != "train":
+        write("chart_" + split, result)
     return result
 
 
@@ -125,28 +128,11 @@ def tables():
                 m = {
                     "type": "table",
                     "figure_bbox": r["table_bbox"],
-                    "columns_bbox": [
-                        [str(label), box]
-                        for label, box in zip(r["column_headers"], r["columns_bbox"])
-                    ],
-                    "row_starters": [
-                        [str(label), box]
-                        for label, box in zip(r["row_starters"], r["rows_bbox"])
-                    ],
+                    # Reproduce the reviewed table IDs and region numbering.
+                    "columns_bbox": dict(zip(map(str, r["column_headers"]), r["columns_bbox"])),
+                    "row_starters": dict(zip(map(str, r["row_starters"]), r["rows_bbox"])),
                 }
-                prompt = f"""<image># USER REQUEST #: {r["query"]}
-# USER Bounding Box Info: columns_bbox, where keys are column headers and values are column bounding boxes. rows_bbox, where keys row headers and values are row bounding boxes. The columns in the image are: {r["column_headers"]}. The rows in the image start with: {r["row_starters"]}.
-# USER IMAGE stored in image_1, as PIL image."""
-                entry = {
-                    "metadata": js(m),
-                    "figure_id": r["figure_id"],
-                    "figure_path": r["figure_path"],
-                    "query": r["query"],
-                    "prompt": prompt,
-                    "answer": str(ans),
-                    "images": [b],
-                }
-                entries.append((src, entry))
+                entries.append((src, r["figure_id"], b, r["query"], str(ans), m))
     n = len(entries)
     # datasets.shuffle(seed=42) followed by train_test_split(test_size=.3,seed=42)
     ids = np.random.default_rng(42).permutation(n)[
@@ -156,23 +142,9 @@ def tables():
     splits = {}
     for split, indices in [("test", ids[:test_n]), ("train", ids[test_n:])]:
         part = [entries[i] for i in indices]
-        pq.write_table(
-            pa.Table.from_pylist([r for _, r in part]), out / f"table_{split}.parquet"
-        )
-        rows = [
-            sample(
-                "table_" + split,
-                i,
-                src,
-                r["figure_id"],
-                r["images"][0],
-                r["query"],
-                r["answer"],
-                json.loads(r["metadata"]),
-            )
-            for i, (src, r) in enumerate(part)
-        ]
-        write("table_" + split, rows)
+        rows = [sample("table_" + split, i, *entry) for i, entry in enumerate(part)]
+        if split == "test":
+            write("table_test", rows)
         splits[split] = rows
     return splits["train"]
 
@@ -194,7 +166,7 @@ def _has_valid_box(meta):
     return False
 
 
-if __name__ == "__main__":
+def generate():
     _ensure_out()
     for path, x, _ in sources():
         verify(path, x)
@@ -215,12 +187,38 @@ if __name__ == "__main__":
     for r in chart:
         if len(pilot) == 5000:
             break
-        if _has_valid_box(r["metadata"]) and r["images"][0] not in blocked:
+        # Keep direct-answer charts even when no edit is available.
+        if r["images"][0] not in blocked:
             pilot.append(r)
             blocked.add(r["images"][0])
     if len(pilot) != 5000:
         raise ValueError("Not enough training examples")
     random.Random(42).shuffle(pilot)
-    write("pilot_5000", pilot)
-    write("smoke_32", pilot[:32])
-    subprocess.run([sys.executable, "-m", "src.prep.teacher"], check=True)
+    write("table_val", [r for r in pilot if r["id"] in TABLE_VAL])
+    held = table_validation(out)
+    rows = list(reviewed_rows(pilot))
+    if len(rows) != 4920 or len({r["id"] for r in rows}) != len(rows):
+        raise ValueError("Unexpected reviewed training pool")
+    teacher = prepare(rows, raw / "chart-train.parquet")
+    build(out, rows, teacher)
+    convert(out, rows)
+    keep = {r["images"][0] for r in rows + held + val + test + test_table}
+    for path in (out / "images").iterdir():
+        if path.relative_to(out).as_posix() not in keep:
+            path.unlink()
+
+
+if __name__ == "__main__":
+    target = out
+    target.parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        out = Path(tmp)
+        generate()
+        target.mkdir(exist_ok=True)
+        for path in out.iterdir():
+            if path.is_dir():
+                (target / path.name).mkdir(exist_ok=True)
+                for item in path.iterdir():
+                    item.replace(target / path.name / item.name)
+            else:
+                path.replace(target / path.name)

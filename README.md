@@ -10,6 +10,8 @@
 
 ## 快速训练
 
+默认训练数据在 `data/vtool/`。SFT 读取 `sft.jsonl` 的 2,000 条示范，GRPO 读取 `grpo.jsonl` 的 4,920 道题。详见[数据来源、筛选与复现](docs/data.md)。
+
 - **Modal**　按 [云端指南](docs/modal.md) 先跑 smoke，再跑 pilot。GPU 任务会计费。
 - **自租单卡**　按 [训练指南](docs/training.md) 准备 Linux、数据和 4B 权重，在项目根目录运行以下命令。
 

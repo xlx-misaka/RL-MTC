@@ -275,12 +275,12 @@ def preflight_job(model: str = "4b") -> None:
     _run_checked(["python", "-m", "unittest", "src.tests.test_profiles"], env=env)
     _run_checked(["python", "-m", "src.tests.test_monitor"], env=env)
     _run_checked(["python", "-m", "src.tests.check_weights", "--model", model_dir], env=env)
-    if Path("data/vtool/smoke_32.jsonl").is_file():
+    if Path("data/vtool/grpo.jsonl").is_file():
         _run_checked(["python", "-m", "src.tests.check", "--swift"], env=env)
         _run_checked(["python", "-m", "src.tests.test_turn"], env=env)
     else:
         print(
-            "[MODAL] Skipping data-dependent checks (data/vtool/smoke_32.jsonl missing).",
+            "[MODAL] Skipping data-dependent checks (data/vtool/grpo.jsonl missing).",
             flush=True,
         )
 
@@ -320,7 +320,6 @@ def train_job(
     env = {
         **os.environ,
         "MODEL": resolve_model_dir(model),
-        "RLMTC_STAGE_IMAGES": "1",
         "RLMTC_JOB_ID": job_id,
         "SWANLAB_MODE": swanlab_mode,
         "SWANLAB_PROJECT_NAME": swanlab_project,

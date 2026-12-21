@@ -11,19 +11,27 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image
 
-from src.train.demos import QUOTAS, action, annotations, build
-from src.train.vtool import apply_edit, parse, prompt, regions, reviewed_rows, reward
+from src.train.launch import prepare_data
+from src.train.demos import QUOTAS, annotations
+from src.train.vtool import apply_edit, parse, prompt, regions, reward
 
 
 def check_demos(data, full=False):
-    pool = {
-        row["id"]: row
-        for row in reviewed_rows(data / "pilot_5000.jsonl")
-    }
+    lines = (data / "grpo.jsonl").read_bytes().splitlines()
+    pool = {row["record_id"]: row for row in map(json.loads, lines)}
     assert len(pool) == 4920
     assert pool["chart_train-10043"]["solution"] == "2.28"
     assert "chart_train-13097" not in pool
-    assert len(list(reviewed_rows(data / "smoke_32.jsonl"))) == 31
+    assert len(pool) == len(lines)
+    rules = json.loads((Path(__file__).parents[1] / "train/review.json").read_bytes())
+    for key, rule in rules.items():
+        if rule["corrected"] is None:
+            assert key not in pool
+        else:
+            assert pool[key]["solution"] == rule["corrected"]
+    for row in pool.values():
+        assert len(row["messages"]) == 1 and row["messages"][0]["role"] == "user"
+        assert set(row) == {"record_id", "images", "messages", "solution", "region_map"}
     assert len({(r["images"][0], r["messages"][0]["content"].casefold().strip())
                 for r in pool.values()}) == len(pool)
     labels = annotations(Path(__file__).parents[1] / "train/visual_review.jsonl")
@@ -45,15 +53,14 @@ def check_demos(data, full=False):
         for path in {r["images"][0] for r in pool.values()}:
             match = held_pixels.get(pixels(path))
             assert match is None, (path, match)
-    choice = action(pool["table_train-332"])
-    assert choice is not None and choice[0] != "keep"
     assert pool["chart_train-11103"]["solution"] == "3836"
     assert pool["chart_train-5944"]["solution"] == "2018"
     assert not pool.keys() & {"chart_train-2894", "chart_train-9462", "chart_train-11985"}
     with TemporaryDirectory() as folder:
         dest = Path(folder)
         size = sum(QUOTAS.values()) if full else 32
-        assert build(data, dest, smoke=not full) == size
+        assert prepare_data(data, dest, "grpo", not full) == size
+        assert len((dest / "grpo.jsonl").read_bytes().splitlines()) == (4920 if full else 31)
         manifest = (dest / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
         examples = (dest / "sft.jsonl").read_text(encoding="utf-8").splitlines()
         rows = list(map(json.loads, manifest))
@@ -77,16 +84,16 @@ def check_demos(data, full=False):
                 assert record["origin"] == label.get("origin", "reviewed")
                 assert (record["action"], record["ids"]) == (label["tool"], label["ids"])
             msgs = example["messages"]
-            assert msgs[0]["content"] == prompt(row)
+            assert msgs[0] == row["messages"][0]
             assert reward(msgs[-1]["content"], row["solution"]) == 1
             assert [m["role"] for m in msgs] == ["user", "assistant"] * len(
                 example["images"]
             )
             if record["action"] == "direct":
-                assert len(msgs) == 2
+                assert len(msgs) == 2 and len(example["images"]) == 1
                 continue
-            assert len(msgs) == 4
-            boxes = regions(row)
+            assert len(msgs) == 4 and len(example["images"]) == 2
+            boxes = json.loads(row["region_map"])
             call = parse(msgs[1]["content"], boxes)
             assert call == {"tool": record["action"], "ids": record["ids"]}
             with (
@@ -109,8 +116,8 @@ def check(data, swift, full=False):
     splits = {}
     samples = {}
     for split, count in [
-        ("pilot_5000", 5000),
-        ("smoke_32", 32),
+        ("grpo", 4920),
+        ("table_val", 37),
         ("chart_val", 813),
         ("chart_test", 826),
         ("table_test", 304),
@@ -122,11 +129,12 @@ def check(data, swift, full=False):
         splits[split] = set()
         stats = Counter()
         for r in rows:
-            stats["table" if r["metadata"].get("type") == "table" else "chart"] += 1
+            key = r["record_id"] if split == "grpo" else r["id"]
+            stats[key.split("_")[0]] += 1
             path = data / r["images"][0]
             if full and path not in splits[split]:
                 assert hashlib.sha256(path.read_bytes()).hexdigest() == path.stem
-            boxes = regions(r)
+            boxes = json.loads(r["region_map"]) if split == "grpo" else regions(r)
             with Image.open(path) as im:
                 for _, (x, y, a, b) in boxes.values():
                     assert max(0, x) < min(im.width, a) and max(0, y) < min(
@@ -134,13 +142,14 @@ def check(data, swift, full=False):
                     )
                 if not boxes:
                     stats["direct_only"] += 1
-                else:
+                elif split != "grpo":
                     samples.setdefault(r["source"], r)
-            assert r["solution"].strip() and prompt(r).count("<image>") == 1
+            text = r["messages"][0]["content"] if split == "grpo" else prompt(r)
+            assert r["solution"].strip() and text.count("<image>") == 1
             splits[split].add(path)
         print(split, count, dict(stats))
-    for s in ["chart_test", "chart_val", "table_test"]:
-        assert splits["pilot_5000"].isdisjoint(splits[s])
+    for s in ["chart_test", "chart_val", "table_test", "table_val"]:
+        assert splits["grpo"].isdisjoint(splits[s])
     scheduler = None
     if swift:
         from src.train.refocus_plugin import ReFocusReward, ReFocusTurn

@@ -54,17 +54,17 @@
   },
   "stages": {
     "smoke": [
-      "smoke_32",
+      "grpo",
       4,
       4
     ],
     "pilot": [
-      "pilot_5000",
+      "grpo",
       50,
       10
     ],
     "full": [
-      "pilot_5000",
+      "grpo",
       615,
       50
     ]

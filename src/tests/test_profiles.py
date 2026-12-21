@@ -244,37 +244,23 @@ class Profiles(TestCase):
                     self.assertEqual(env["SWANLAB_EXPERIMENT_NAME"], expected)
                     self.assertEqual(os.environ["SWANLAB_EXPERIMENT_NAME"], name)
 
-    def test_staging_preserves_volume_paths(self):
-        with TemporaryDirectory() as tmp, patch.dict(os.environ, {"RLMTC_STAGE_IMAGES": "1"}):
+    def test_portable_training_paths(self):
+        with TemporaryDirectory() as tmp, patch("src.train.launch.QUOTAS", {"box": 1}):
             root = Path(tmp)
             prepared = root / "prepared"
-            prepared.mkdir()
-            row = {"images": ["images/a.png"]}
-            (root / "images").mkdir()
-            source = root / "images/a.png"
-            source.write_bytes(b"test")
-            (root / "pilot_5000.jsonl").write_text(json.dumps(row))
-            for split in ("chart_val", "chart_test", "table_test", "teacher"):
-                (root / f"{split}.jsonl").touch()
-
-            def demos(data, dest, smoke):
-                self.assertTrue((data / "teacher.jsonl").exists())
-                image = data / "images/a.png"
-                self.assertNotEqual(image, source)
-                self.assertEqual(image.read_bytes(), source.read_bytes())
-                record = {"images": [str(image), str(dest / "edit.png")]}
-                (dest / "sft.jsonl").write_text(json.dumps(record))
-                return 1
-
-            def convert(data, split, dest):
-                dest.write_text(json.dumps({"images": [str(data / "images/a.png")]}))
-
-            with patch("src.train.demos.build", demos), patch("src.train.vtool.convert", convert):
-                self.assertEqual(prepare_data(root, prepared, "pilot_5000", False), 1)
+            (root / "grpo.jsonl").write_text("".join(
+                json.dumps({"images": ["images/a.png"], "record_id": i}) + "\n" for i in range(4920)
+            ))
+            (root / "manifest.jsonl").write_text('{"image":"images/a.png","action":"box"}')
+            (root / "sft.jsonl").write_text('{"images":["images/a.png","edits/b.png"]}')
+            self.assertEqual(prepare_data(root, prepared, "grpo", False), 1)
             sft = json.loads((prepared / "sft.jsonl").read_text())
-            grpo = json.loads((prepared / "grpo.jsonl").read_text())
-            self.assertEqual(sft["images"], [str(source), str(prepared / "edit.png")])
-            self.assertEqual(grpo["images"], [str(source)])
+            grpo = json.loads((prepared / "grpo.jsonl").read_text().splitlines()[0])
+            self.assertEqual(sft["images"], [str(root / "images/a.png"), str(root / "edits/b.png")])
+            self.assertEqual(grpo["images"], [str(root / "images/a.png")])
+            (root / "grpo.jsonl").write_text('{"images":["../a.png"],"record_id":1}')
+            with self.assertRaisesRegex(ValueError, "Invalid training image"):
+                prepare_data(root, prepared, "grpo", False)
 
     def test_selection(self):
         self.assertEqual([tier_for(x) for x in (39.5, 47)], ["40", "48"])
@@ -309,10 +295,10 @@ class Profiles(TestCase):
                 '{"model_type":"qwen3_vl","text_config":{"hidden_size":2560,"num_hidden_layers":36}}'
             )
             (model / "model.safetensors").touch()
-            for name in ("pilot_5000", "smoke_32"):
+            for name in ("sft", "grpo"):
                 (root / f"{name}.jsonl").touch()
 
-            def demos(data, dest, smoke):
+            def demos(data, dest, split, smoke, imported_examples):
                 dest.mkdir(parents=True)
                 (dest / "manifest.jsonl").touch()
                 return 32
@@ -339,8 +325,7 @@ class Profiles(TestCase):
                 mark_saved(path)
 
             with (
-                patch("src.train.demos.build", demos),
-                patch("src.train.vtool.convert"),
+                patch("src.train.launch.prepare_data", demos),
                 patch("src.train.launch.merge_sft") as merge,
                 patch("src.train.launch.launch", run),
             ):
