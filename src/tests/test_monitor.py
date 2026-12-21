@@ -15,6 +15,7 @@ from swift.callbacks import callbacks_map
 from swift.trainers.patcher import PrinterCallbackNew
 from transformers import Trainer, TrainingArguments
 
+from src.train.checkpoint import RESUME_FILES, latest_saved
 from src.train.refocus_plugin import TrainingMonitor
 
 
@@ -36,7 +37,31 @@ class TrackingFailures(TestCase):
             if summary["swanlab_mode"] == "offline":
                 history = next((Path(tmp) / "swanlog").rglob("*.swanlab"))
                 self.assertIn(b"train/loss", history.read_bytes())
+                saved = json.loads((Path(tmp) / "swanlab.json").read_text())
+                self.assertEqual(saved["run_id"], summary["run_id"])
+                self.assertEqual(Path(saved["swanlab_dir"]), history.parent)
             return summary
+
+    def test_save_notifies_volume(self):
+        job = "f" * 32
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp) / "pilot"
+            signal = Path(tmp) / "commit"
+            monitor = TrainingMonitor(None, None)
+            monitor.output = base / f"4b-1x40-{job}-test" / "sft"
+            folder = monitor.output / "checkpoint-32"
+            folder.mkdir(parents=True)
+            (monitor.output / "profile.json").write_text(
+                '{"stage":"pilot","phase":"sft","steps":63,"memory_tier":40}'
+            )
+            for name in RESUME_FILES:
+                (folder / name).write_bytes(b"ok")
+            (folder / "trainer_state.json").write_text('{"global_step":32,"max_steps":63}')
+            state = SimpleNamespace(is_world_process_zero=True, global_step=32)
+            with patch.dict(os.environ, {"RLMTC_JOB_ID": job, "RLMTC_COMMIT_FILE": str(signal)}):
+                monitor.on_save(None, state, None)
+            self.assertTrue(signal.exists())
+            self.assertEqual(latest_saved(base, job)[0], folder)
 
     def test_gateway_failure_uses_real_offline_sdk(self):
         real_init = swanlab.init

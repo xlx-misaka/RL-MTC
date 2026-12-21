@@ -66,7 +66,12 @@ opts=(--gpu L40S)
 "${cli[@]}" run --detach -m src.modal_app --task train --stage full "${opts[@]}"
 ```
 
-## SwanLab 离线补传
+## SwanLab 同步与补传
+
+在线模式将 SDK 的批量发送间隔设为 15 秒。每个阶段初始化成功后，
+`swanlab.json` 会记录实验 ID、项目和日志目录。出现 HTTP 522 时先等 SDK 重试，
+再对照阶段结束的上传结果和 `logging.jsonl` 检查线上缺失的步数。
+后台重试不一定触发 `swanlab_log_failed`。
 
 先按[训练监控](training.md#训练监控)确认实际记录模式。仅对 `offline` 阶段执行以下命令。
 在本机登录 SwanLab，把路径换成卷内的实际目录。GRPO 对应目录为 `grpo/swanlog`。
@@ -78,6 +83,29 @@ dest=$(mktemp -d)
 find "$dest" -type d -name 'run-*' -exec uvx --from swanlab==0.10.7 swanlab sync {} \;
 ```
 
+对于已经创建的在线实验，若确认缺少部分指标，单独下载对应阶段的 `swanlog`。
+核对同一阶段 `swanlab.json` 中的 `run_id` 和本地目录后，仅补传缺失范围。
+以下示例补传第 20 到 25 步。
+
+```bash
+uvx --from swanlab==0.10.7 swanlab sync --id 实验ID --start-step 20 --end-step 25 本地路径/run-xxx
+```
+
+## 抢占后自动恢复
+
+通过 `--task train` 提交时，每次提交都有独立 ID。Modal 抢占后用原输入重启时，
+程序会在同一训练规模、同一提交的所有尝试中查找断点，优先选择 GRPO，再选 SFT，
+同阶段按步数从大到小检查。每次恢复会建新目录和新的 SwanLab 实验，
+请保留之前的输出目录，尤其是 SFT 父检查点。
+
+保存回调写入 `complete.json` 并通知容器提交 Volume，训练期间也每 120 秒尝试提交。
+恢复会核对标记、关键文件大小和训练步数，跳过未保存完整的断点，再按原有规则验证训练配置和数据。
+配置不匹配会停止。若 GRPO 最后一步已保存，重启后直接结束。
+若还没有可用断点，按原提交的 `--resume` 或从头开始。日志中查找 `[AUTO ]` 和 `[SKIP ]`。
+
+手动停止、超时退出和重新提交命令不会沿用旧提交 ID。需要接续旧任务时，请明确传入 `--resume`。
+旧版本没有完成标记的断点仍可手动指定，前提是通过兼容性校验。
+
 ## 找到实际运行目录和断点
 
 `[INIT]` 打印根目录。保留 SFT 父检查点，`run` 使用 GRPO 阶段的 `[READY]` 路径。
@@ -87,7 +115,7 @@ find "$dest" -type d -name 'run-*' -exec uvx --from swanlab==0.10.7 swanlab sync
 "${cli[@]}" volume ls rlmtc-state outputs/full
 run=/vol/outputs/full/实际运行目录/grpo
 "${cli[@]}" volume ls rlmtc-state "${run#/vol/}"
-"${job[@]}" --task train --stage full "${opts[@]}" \
+"${cli[@]}" run --detach -m src.modal_app --task train --stage full "${opts[@]}" \
   --resume "$run/checkpoint-50"
 ```
 

@@ -16,10 +16,56 @@ from transformers import HfArgumentParser
 from transformers.hf_argparser import DataClassType
 
 from src.weights import PLANNER
+from src.train import launch as launcher
+from src.train.checkpoint import RESUME_FILES, latest_saved, mark_saved
 from src.train.launch import CONFIG, command, gpu_id, launch, pipeline, plan, prepare_data, tier_for
 
 
 class Profiles(TestCase):
+    def test_replayed_modal_input(self):
+        job = "a" * 32
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp) / "outputs/full"
+
+            def save(phase, step, attempt="first", token=job):
+                folder = base / f"4b-1x40-{token}-{attempt}" / phase / f"checkpoint-{step}"
+                folder.mkdir(parents=True)
+                total = 625 if phase == "grpo" else 63
+                profile = dict(phase=phase, stage="full", steps=total, memory_tier=40)
+                (folder.parent / "profile.json").write_text(json.dumps(profile))
+                for name in RESUME_FILES:
+                    (folder / name).write_bytes(b"example")
+                state = dict(global_step=step, max_steps=total)
+                (folder / "trainer_state.json").write_text(json.dumps(state))
+                mark_saved(folder)
+                return folder
+
+            save("grpo", 625, token="b" * 32)
+            self.assertEqual(latest_saved(base, job), (None, None))
+            parent = save("sft", 63)
+            self.assertEqual(latest_saved(base, job)[0], parent)
+            first = save("grpo", 50)
+            partial = save("grpo", 100)
+            (partial / "optimizer.pt").write_bytes(b"short")
+            self.assertEqual(latest_saved(base, job)[0], first)
+            newer = save("grpo", 100, "retry")
+            incomplete = save("grpo", 150, "retry")
+            (incomplete / "complete.json").unlink()
+            with (
+                patch.object(launcher, "ROOT", Path(tmp)),
+                patch.object(launcher, "detect", return_value=47),
+                patch.object(launcher, "pipeline") as pipeline,
+                patch.dict(os.environ, {"RLMTC_JOB_ID": job}),
+                patch.object(sys, "argv", ["launch", "full"]),
+            ):
+                launcher.main()
+                self.assertEqual(pipeline.call_args.args[1], "40")
+                self.assertEqual(pipeline.call_args.args[5], newer)
+                self.assertNotEqual(pipeline.call_args.args[3], newer.parent.parent)
+                save("grpo", 625, "retry")
+                launcher.main()
+                pipeline.assert_called_once()
+
     def test_default_single_gpu(self):
         preview = subprocess.check_output(
             [sys.executable, "-m", "src.train.launch", "smoke", "--dry-run"],

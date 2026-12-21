@@ -3,6 +3,8 @@
 import importlib
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -154,6 +156,25 @@ class ModalAppHelpers(TestCase):
             with self.assertRaises(ValueError):
                 resolve(mode, "")
 
+    def test_commit_on_save_and_exit(self):
+        committed = Event()
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(self.mod, "VOLUME") as volume,
+            patch.object(self.mod.subprocess, "run") as process,
+        ):
+            signal = Path(tmp) / "commit"
+            volume.commit.side_effect = committed.set
+
+            def train(cmd, env, check):
+                signal.touch()
+                self.assertTrue(committed.wait(8))
+                self.assertFalse(signal.exists())
+
+            process.side_effect = train
+            self.mod._run_checked(["train"], {"RLMTC_COMMIT_FILE": str(signal)})
+            self.assertEqual(volume.commit.call_count, 2)
+
     def test_single_gpu_submission(self):
         with patch.object(self.mod, "_with_runtime") as runtime:
             for bad in ({"gpu": "A100:2"}, {"memory": 80}, {"model": "8b"}):
@@ -172,6 +193,10 @@ class ModalAppHelpers(TestCase):
             self.assertEqual(args["memory"], 40)
             self.assertEqual(args["resume"], "/vol/outputs/run/sft/checkpoint-32")
             self.assertEqual(args["stage"], "full")
+            self.assertRegex(args["job_id"], r"^[0-9a-f]{32}$")
+            self.mod.main(task="train", stage="full")
+            other = runtime.return_value.remote.call_args.kwargs
+            self.assertNotEqual(args["job_id"], other["job_id"])
 
     def test_eval_routing(self):
         with patch.object(self.mod, "_with_runtime") as runtime:

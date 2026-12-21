@@ -62,3 +62,56 @@ def validate_resume(checkpoint, meta):
         )
     if changed:
         raise ValueError(f"Resume mismatch: {', '.join(sorted(changed))}")
+
+
+# The single-GPU Swift trainer writes these before invoking on_save.
+RESUME_FILES = (
+    "adapter_config.json", "adapter_model.safetensors", "trainer_state.json",
+    "optimizer.pt", "scheduler.pt", "rng_state.pth", "args.json",
+)
+
+
+def checkpoint_sizes(folder):
+    sizes = {name: (folder / name).stat().st_size for name in RESUME_FILES}
+    if not all(sizes.values()):
+        raise ValueError(f"Empty checkpoint file in {folder}")
+    return sizes
+
+
+def mark_saved(folder):
+    """Publish only after Trainer has closed the model and optimizer files."""
+    temp = folder / ".complete.tmp"
+    temp.write_text(json.dumps(checkpoint_sizes(folder)), encoding="utf-8")
+    temp.replace(folder / "complete.json")
+
+
+def latest_saved(base, job):
+    """Select by phase and step across attempts of this submission only."""
+    if len(job) != 32 or any(c not in "0123456789abcdef" for c in job):
+        raise ValueError("Invalid training submission ID")
+    candidates = []
+    for run in base.glob(f"4b-1x*-{job}-*"):
+        for phase in ("sft", "grpo"):
+            for folder in (run / phase).glob("checkpoint-*"):
+                step = folder.name.removeprefix("checkpoint-")
+                if step.isdecimal():
+                    candidates.append((phase == "grpo", int(step), folder))
+    for _, step, folder in sorted(candidates, reverse=True):
+        try:
+            recorded = json.loads((folder / "complete.json").read_bytes())
+            if recorded != checkpoint_sizes(folder):
+                raise ValueError("Checkpoint size mismatch")
+            state = json.loads((folder / "trainer_state.json").read_bytes())
+            profile = json.loads((folder.parent / "profile.json").read_bytes())
+            if (
+                state["global_step"] != step
+                or not 0 < step <= state["max_steps"]
+                or state["max_steps"] != profile["steps"]
+                or profile["phase"] != folder.parent.name
+                or profile["stage"] != base.name
+            ):
+                raise ValueError("Inconsistent trainer state")
+            return folder, profile
+        except (FileNotFoundError, ValueError, TypeError, KeyError) as exc:
+            print(f"[SKIP ] Incomplete checkpoint {folder}: {exc}", flush=True)
+    return None, None

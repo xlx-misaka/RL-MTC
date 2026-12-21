@@ -101,6 +101,8 @@ class TrainingMonitor(TrainerCallback):
             config.update(profile)
             settings = swanlab.Settings(
                 interactive=False,
+                # Batch telemetry on slow links and keep SDK files for replay.
+                core=swanlab.Settings.Core(record_interval=15, skip_store=False),
                 terminal=swanlab.Settings.Terminal(proxy_type="none"),
                 probe=swanlab.Settings.Probe(
                     git=False, runtime=False, requirements=False
@@ -127,6 +129,8 @@ class TrainingMonitor(TrainerCallback):
         if self.run is not None:
             self.summary["swanlab_mode"] = self.run.mode
             self.summary["run_id"] = self.run.id
+            self.summary["swanlab_dir"] = str(self.run.dir)
+            self.summary["swanlab_project"] = options["project"]
             if self.run.mode == "offline":
                 if mode == "online":
                     emit("WARN", "SwanLab unavailable, continuing offline")
@@ -136,6 +140,11 @@ class TrainingMonitor(TrainerCallback):
         else:
             self.summary["swanlab_mode"] = "disabled" if mode == "disabled" else "jsonl"
             emit("SwanLab", f"{self.summary['swanlab_mode']} | {self.output / 'logging.jsonl'}")
+        # Save the replay information even if this worker never reaches finish().
+        if self.run is not None:
+            (self.output / "swanlab.json").write_text(
+                json.dumps(self.summary, indent=2) + "\n", encoding="utf-8"
+            )
         emit("READY", f"step {state.global_step}/{state.max_steps} | {self.output}")
         self.start_time = time.time()
 
@@ -182,7 +191,14 @@ class TrainingMonitor(TrainerCallback):
 
     def on_save(self, args, state, control, **kwargs):
         if state.is_world_process_zero:
-            emit("SAVE", str(self.output / f"checkpoint-{state.global_step}"))
+            folder = self.output / f"checkpoint-{state.global_step}"
+            if os.getenv("RLMTC_JOB_ID"):
+                from src.train.checkpoint import mark_saved
+
+                mark_saved(folder)
+                if signal := os.getenv("RLMTC_COMMIT_FILE"):
+                    Path(signal).touch()
+            emit("SAVE", str(folder))
 
     def on_train_end(self, args, state, control, **kwargs):
         if not state.is_world_process_zero:
@@ -195,6 +211,8 @@ class TrainingMonitor(TrainerCallback):
             try:
                 self.run.finish()
             except Exception as exc:
+                self.summary["swanlab_finish_failed"] = 1
+                path.write_text(json.dumps(self.summary, indent=2) + "\n", encoding="utf-8")
                 emit("WARN", f"SwanLab finish failed ({type(exc).__name__}), see {path}")
         emit(
             "DONE",

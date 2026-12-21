@@ -10,6 +10,9 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
+import tempfile
+import time
+import uuid
 from pathlib import Path
 
 import modal
@@ -175,11 +178,23 @@ def _run_checked(
 ) -> None:
     stop = threading.Event()
 
+    signal = Path(env["RLMTC_COMMIT_FILE"]) if env and "RLMTC_COMMIT_FILE" in env else None
+
     def periodic_commit() -> None:
-        while not stop.wait(commit_interval):
+        deadline = time.monotonic() + commit_interval
+        while not stop.wait(2 if signal else commit_interval):
+            requested = signal is not None and signal.exists()
+            if not requested and time.monotonic() < deadline:
+                continue
+            if requested:
+                signal.unlink(missing_ok=True)
+            deadline = time.monotonic() + commit_interval
             try:
                 VOLUME.commit()
+                if requested:
+                    print("[MODAL] Checkpoint committed.", flush=True)
             except (modal.exception.Error, OSError) as exc:
+                deadline = time.monotonic() + 30
                 print(f"[MODAL] Periodic volume commit warning: {exc}", flush=True)
 
     worker = threading.Thread(target=periodic_commit, daemon=True)
@@ -276,6 +291,7 @@ def preflight_job(model: str = "4b") -> None:
     volumes={VOLUME_MOUNT: VOLUME},
 )
 def train_job(
+    job_id: str,
     stage: str = "smoke",
     model: str = "4b",
     memory: int = 0,
@@ -297,6 +313,7 @@ def train_job(
         **os.environ,
         "MODEL": resolve_model_dir(model),
         "RLMTC_STAGE_IMAGES": "1",
+        "RLMTC_JOB_ID": job_id,
         "SWANLAB_MODE": swanlab_mode,
         "SWANLAB_PROJECT_NAME": swanlab_project,
     }
@@ -307,7 +324,9 @@ def train_job(
     if resume:
         env["RESUME"] = resume
     cmd = build_train_cmd(stage, model, memory=memory)
-    _run_checked(cmd, env=env)
+    with tempfile.TemporaryDirectory() as tmp:
+        env["RLMTC_COMMIT_FILE"] = str(Path(tmp) / "commit")
+        _run_checked(cmd, env=env, commit_interval=120)
 
 
 @app.function(
@@ -433,6 +452,8 @@ def main(
         _with_runtime(
             train_job, gpu=gpu, swanlab_secret=swanlab_secret, hf_secret=hf_secret
         ).remote(
+            # Modal replays this same input on preemption. New submissions get a new ID.
+            job_id=uuid.uuid4().hex,
             stage=stage,
             model=model,
             memory=memory,

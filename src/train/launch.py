@@ -15,6 +15,7 @@ from pathlib import Path
 from src.weights import PLANNER, check_planner_path
 from src.train.checkpoint import (
     fingerprint,
+    latest_saved,
     model_identity,
     record_settings,
     validate_resume,
@@ -171,6 +172,8 @@ def launch(phase, args, meta, preview):
     custom = env.get("SWANLAB_EXPERIMENT_NAME", "").strip()
     run_dir = args["output_dir"].parent.name
     suffix = run_dir.removeprefix(f"4b-1x{meta['memory_tier']}-")
+    if os.getenv("RLMTC_JOB_ID"):
+        suffix = suffix.removeprefix(os.environ["RLMTC_JOB_ID"] + "-")
     env["SWANLAB_EXPERIMENT_NAME"] = (
         f"{custom}-{phase}" if custom else f"{meta['stage']}-4b-{phase}-{suffix}"
     )
@@ -324,15 +327,27 @@ def main():
         gpu = gpu_id(cli.gpus)
         os.environ["CUDA_VISIBLE_DEVICES"] = gpu
         available = "48" if cli.dry_run else tier_for(detect(gpu))
+        base = ROOT / "outputs" / cli.stage
+        job = "" if cli.dry_run else os.getenv("RLMTC_JOB_ID", "")
+        if job:
+            saved, profile = latest_saved(base, job)
+            if saved:
+                print(f"[AUTO ] Found {saved}", flush=True)
+                if profile["phase"] == "grpo" and saved.name == f"checkpoint-{profile['steps']}":
+                    print("[DONE ] Final GRPO checkpoint already saved", flush=True)
+                    return
+                cli.resume = saved
+                if cli.memory == "auto":
+                    cli.memory = str(profile["memory_tier"])
         tier = available if cli.memory == "auto" else cli.memory
         if int(tier) > int(available):
             raise ValueError(f"GPU only supports the {available} GB profile")
-        base = ROOT / "outputs" / cli.stage
         if cli.dry_run:
             run = base / "preview"
         else:
             base.mkdir(exist_ok=True, parents=True)
-            run = Path(tempfile.mkdtemp(prefix=f"4b-1x{tier}-", dir=base)).resolve()
+            prefix = f"4b-1x{tier}-" + (f"{job}-" if job else "")
+            run = Path(tempfile.mkdtemp(prefix=prefix, dir=base)).resolve()
         print(
             f"[INIT ] 4B SFT → GRPO | {cli.stage} | SwanLab={os.getenv('SWANLAB_MODE', 'disabled')} | {run}",
             flush=True,
