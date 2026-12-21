@@ -68,7 +68,7 @@ uv run --no-project --python 3.11 bash src/train/run.sh smoke --dry-run
 | 单图视觉 token 上限 | 768 | 896 |
 | 最大序列长度 | 4,096 | 4,096 |
 | GRPO 生成引擎 | Transformers | Transformers |
-| 每题采样数 / 生成批量 | 4 / 4 | 4 / 4 |
+| 每题采样数 / 生成批量 | 8 / 8 | 8 / 8 |
 | 每卡微批量 | 1 | 1 |
 | SFT / GRPO 梯度累积 | 16 / 32 | 16 / 32 |
 
@@ -78,7 +78,8 @@ rank 32、alpha 64、dropout 0。两阶段均设 warmup 比例 0.03、梯度裁�
 
 ### 第一阶段 · SFT
 
-学习率 `2e-5`，训练 1 个 epoch，每次更新 16 条示范。500–1,000 条约为 32–63 步。
+学习率 `1e-5`，训练 1 个 epoch，每次更新 16 条示范。500–1,000 条约为 32–63 步。
+默认设置 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` 抑制变长多图训练显存碎片峰值。
 保存半程和末尾适配器。先用少量样本确认单图直答与双图工具轨迹均可反向传播。
 
 **正式训练前的人工检查**　检查固定诊断题中是否出现合法编辑、是否正确选区，以及编辑后是否给出可解析答案。
@@ -87,13 +88,17 @@ rank 32、alpha 64、dropout 0。两阶段均设 warmup 比例 0.03、梯度裁�
 
 ### 第二阶段 · GRPO
 
-交接时检查初始 KL 和可训练参数。原理见 [GRPO 如何接续 SFT](architecture.md#grpo-如何接续-sft)。
+SFT 完成后会自动将 SFT LoRA 合并到基座（输出至 `sft/merged/`，记录 `.merged.json` 以支持复用），
+再以 `sft/merged/` 作为 `--model` 挂载一套全新 LoRA 启动 GRPO。
+这样参考策略严格等于 SFT 模型，第 0 步初始 KL 接近 0，避免把模型拉回未 SFT 基座。
+原理见 [GRPO 如何接续 SFT](architecture.md#grpo-如何接续-sft)。
 
-- 学习率 `5e-6`，KL 系数 0.01，温度 1.0，top-p 0.95，每轮最多生成 512 token。
-- 每次更新约 8 题 × 4 条轨迹，共 32 条。正式训练 625 步，约 20,000 条轨迹。
+- 学习率 `5e-6`，KL 系数 `0.005`，温度 `1.1`，top-p `0.95`，每轮最多生成 512 token。
+- 每次更新约 4 题 × 8 条轨迹，共 32 条。正式训练 625 步，约 20,000 条轨迹。
 - 按现有 `refocus_match` 匹配最终答案，正确得 1 分，否则得 0 分。直答与编辑同分。
   监控非法请求和定位质量，不单独奖励调用次数。
-- full 每 50 步以及最后一步保存检查点，保留最近 12 个。SFT 适配器单独保留。
+- full 每 50 步以及最后一步保存检查点，保留最近 12 个。SFT 适配器与 `sft/merged/` 单独保留。
+  评测 GRPO 适配器时，`src/evaluation/single.py` 会自动读取 `profile.json` 定位 `sft/merged/`（缺失时回退加载 `sft_checkpoint`）。
   记录 SFT 父检查点摘要，续训时校验来源。
 
 ## 试跑与预算

@@ -109,8 +109,10 @@ class Profiles(TestCase):
         )
         self.assertIn("sft-grpo-1x48", preview)
         self.assertIn("CUDA_VISIBLE_DEVICES=2 IMAGE_MAX_TOKEN_NUM=896", preview)
-        self.assertLess(preview.index("swift sft"), preview.index("swift rlhf"))
-        self.assertIn("--adapters", preview)
+        self.assertLess(preview.index("swift sft"), preview.index("[MERGE]"))
+        self.assertLess(preview.index("[MERGE]"), preview.index("swift rlhf"))
+        self.assertIn("sft/merged", preview)
+        self.assertNotIn("--adapters", preview)
 
     def test_matrix(self):
         for phase, kind in (("sft", SftArguments), ("grpo", RLHFArguments)):
@@ -125,7 +127,7 @@ class Profiles(TestCase):
                     32 if stage == "smoke" else 1000,
                 )
                 if phase == "grpo":
-                    args["adapters"] = "sft/checkpoint-63"
+                    args["model"] = Path("outputs/sft/merged")
                 cli = parser.parse_args(command(phase, args)[2:])
                 self.assertEqual(cli.lora_rank, 32)
                 self.assertEqual(cli.callbacks, ["rlmtc_monitor"])
@@ -134,10 +136,14 @@ class Profiles(TestCase):
                     cli.gradient_accumulation_steps, 16 if phase == "sft" else 32
                 )
                 if phase == "grpo":
-                    self.assertEqual(cli.num_generations, 4)
+                    self.assertEqual(cli.num_generations, 8)
+                    self.assertEqual(cli.generation_batch_size, 8)
+                    self.assertAlmostEqual(cli.beta, 0.005)
+                    self.assertAlmostEqual(cli.temperature, 1.1)
                     self.assertFalse(cli.use_vllm)
                     self.assertEqual(cli.max_steps, CONFIG["stages"][stage][1])
                 else:
+                    self.assertAlmostEqual(cli.learning_rate, 1e-5)
                     self.assertEqual(meta["steps"], 2 if stage == "smoke" else 63)
 
     def test_swanlab_names(self):
@@ -234,17 +240,22 @@ class Profiles(TestCase):
             with (
                 patch("src.train.demos.build", demos),
                 patch("src.train.vtool.convert"),
+                patch("src.train.launch.merge_sft") as merge,
                 patch("src.train.launch.launch", run),
             ):
                 pipeline("smoke", "48", model, root / "first", root)
                 parent = root / "first/sft/checkpoint-2"
+                merged = root / "first/sft/merged"
                 self.assertEqual([phase for phase, _ in calls], ["sft", "grpo"])
-                self.assertEqual(calls[-1][1]["adapters"], parent)
+                self.assertEqual(merge.call_args.args[:3], (model, parent, merged))
+                self.assertEqual(calls[-1][1]["model"], merged)
+                self.assertNotIn("adapters", calls[-1][1])
                 self.assertNotIn("resume_from_checkpoint", calls[-1][1])
                 calls.clear()
                 pipeline("smoke", "48", model, root / "handoff", root, parent)
                 self.assertEqual([phase for phase, _ in calls], ["grpo"])
-                self.assertEqual(calls[0][1]["adapters"], parent)
+                self.assertEqual(calls[0][1]["model"], merged)
+                self.assertNotIn("adapters", calls[0][1])
                 finished = root / "first/grpo/checkpoint-4"
                 with self.assertRaisesRegex(ValueError, "already completed"):
                     pipeline("smoke", "48", model, root / "finished", root, finished)
@@ -263,12 +274,14 @@ class Profiles(TestCase):
                 self.assertEqual([phase for phase, _ in calls], ["sft", "grpo"])
                 self.assertEqual(calls[0][1]["resume_from_checkpoint"], mid)
                 self.assertEqual(
-                    calls[1][1]["adapters"], root / "partial/sft/checkpoint-2"
+                    calls[1][1]["model"], root / "partial/sft/merged"
                 )
+                self.assertNotIn("adapters", calls[1][1])
                 calls.clear()
                 pipeline("smoke", "48", model, root / "second", root, ckpt)
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(calls[0][1]["resume_from_checkpoint"], ckpt)
+                self.assertEqual(calls[0][1]["model"], merged)
                 self.assertNotIn("adapters", calls[0][1])
                 (parent / "adapter_model.safetensors").write_bytes(b"changed")
                 with self.assertRaisesRegex(ValueError, "sft_identity"):

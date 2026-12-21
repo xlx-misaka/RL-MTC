@@ -29,7 +29,7 @@
     "load_args": "false"
   },
   "sft": {
-    "learning_rate": "2e-5",
+    "learning_rate": "1e-5",
     "gradient_accumulation_steps": 16,
     "num_train_epochs": 1
   },
@@ -40,15 +40,15 @@
     "max_turns": "2",
     "remove_unused_columns": "false",
     "learning_rate": "5e-6",
-    "beta": "0.01",
+    "beta": "0.005",
     "max_completion_length": "512",
     "completion_length_limit_scope": "per_round",
-    "temperature": "1.0",
+    "temperature": "1.1",
     "top_p": "0.95",
     "log_completions": "true",
     "loss_type": "grpo",
-    "num_generations": 4,
-    "generation_batch_size": 4,
+    "num_generations": 8,
+    "generation_batch_size": 8,
     "gradient_accumulation_steps": 32,
     "use_vllm": "false"
   },

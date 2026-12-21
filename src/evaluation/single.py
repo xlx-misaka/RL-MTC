@@ -36,18 +36,43 @@ def _print_summary(results):
     return summary
 
 
+def resolve_base_and_sft(model_path, adapter):
+    """Locate the merged SFT base (or SFT adapter fallback) for a GRPO checkpoint."""
+    if not adapter:
+        return model_path, None
+    profile_path = Path(adapter).parent / "profile.json"
+    if not profile_path.is_file():
+        return model_path, None
+    profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    if profile.get("phase") != "grpo" or not profile.get("sft_merged"):
+        return model_path, None
+    merged = Path(profile["sft_merged"])
+    if (merged / "config.json").is_file():
+        return str(merged), None
+    sft_ckpt = profile.get("sft_checkpoint")
+    if sft_ckpt and (Path(sft_ckpt) / "adapter_config.json").is_file():
+        return model_path, sft_ckpt
+    raise ValueError(
+        f"GRPO adapter {adapter} requires either sft_merged ({merged}) "
+        f"or sft_checkpoint ({sft_ckpt}) to reconstruct the base model."
+    )
+
+
 def load_generator(model_path, adapter, image_tokens, max_new_tokens, batch_size=1):
     import torch
     from peft import PeftModel
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
+    base_path, sft_adapter = resolve_base_and_sft(model_path, adapter)
     model = Qwen3VLForConditionalGeneration.from_pretrained(
-        model_path, dtype=torch.bfloat16, device_map={"": 0}
+        base_path, dtype=torch.bfloat16, device_map={"": 0}
     )
+    if sft_adapter:
+        model = PeftModel.from_pretrained(model, sft_adapter).merge_and_unload()
     if adapter:
         model = PeftModel.from_pretrained(model, adapter)
     model.eval()
-    processor = AutoProcessor.from_pretrained(model_path)
+    processor = AutoProcessor.from_pretrained(base_path)
     processor.image_processor.size["longest_edge"] = image_tokens * 32**2
     if batch_size > 1:
         processor.tokenizer.padding_side = "left"

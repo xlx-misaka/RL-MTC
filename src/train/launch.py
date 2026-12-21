@@ -1,6 +1,7 @@
 """Run single-GPU Qwen3-VL-4B SFT followed by GRPO."""
 
 import argparse
+import gc
 import json
 import math
 import os
@@ -179,6 +180,50 @@ def create_run(base, tier, job, resume):
     return run
 
 
+def merge_sft(base_model, adapter, target, expected):
+    target = Path(target)
+    marker = target / ".merged.json"
+    if marker.is_file() and (target / "config.json").is_file():
+        try:
+            if json.loads(marker.read_text(encoding="utf-8")) == expected:
+                print(f"[MERGE] reusing | {target}", flush=True)
+                return
+        except (OSError, ValueError):
+            pass
+    import torch
+    from peft import PeftModel
+    from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+
+    print(f"[MERGE] {adapter} -> {target}", flush=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.parent / f".merge-{os.getpid()}"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    try:
+        base = Qwen3VLForConditionalGeneration.from_pretrained(
+            base_model, dtype=torch.bfloat16, device_map="cpu"
+        )
+        merged = PeftModel.from_pretrained(base, adapter).merge_and_unload()
+        merged.save_pretrained(tmp, safe_serialization=True)
+        AutoProcessor.from_pretrained(base_model).save_pretrained(tmp)
+        gen_cfg = Path(base_model) / "generation_config.json"
+        if gen_cfg.is_file() and not (tmp / "generation_config.json").is_file():
+            shutil.copy2(gen_cfg, tmp / "generation_config.json")
+        (tmp / ".merged.json").write_text(
+            json.dumps(expected, indent=2) + "\n", encoding="utf-8"
+        )
+        if target.exists():
+            shutil.rmtree(target)
+        tmp.replace(target)
+        del merged, base
+        gc.collect()
+        if signal := os.getenv("RLMTC_COMMIT_FILE"):
+            Path(signal).touch()
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp)
+
+
 def launch(phase, args, meta, preview):
     cmd = command(phase, args)
     print(
@@ -194,6 +239,7 @@ def launch(phase, args, meta, preview):
         RLMTC_ALPHA=str(args["lora_alpha"]),
     )
     env.pop("NPROC_PER_NODE", None)
+    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     if preview:
         print(
             shlex.join(
@@ -312,13 +358,20 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False):
     sm.update(identity)
     gm.update(identity, sft_training=sm["training"])
     parent = sft["output_dir"] / f"checkpoint-{sm['steps']}"
+    merged = parent.parent / "merged"
     if resume:
         if phase == "grpo":
             parent = Path(profile["sft_checkpoint"])
+            merged = (
+                Path(profile["sft_merged"])
+                if profile.get("sft_merged")
+                else parent.parent / "merged"
+            )
         else:
             validate_resume(resume, sm)
             if step == sm["steps"]:
                 parent = resume
+                merged = parent.parent / "merged"
             else:
                 sft["resume_from_checkpoint"] = resume
     if phase != "grpo" and parent != resume:
@@ -327,15 +380,24 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False):
         validate_resume(parent, sm)
         gm.update(
             sft_checkpoint=str(parent),
+            sft_merged=str(merged),
             sft_identity=adapter_identity(parent, sm["steps"]),
         )
+    # Use the merged SFT model as both GRPO policy base and KL reference (step-0 KL=0).
+    grpo["model"] = merged
     if phase == "grpo":
         validate_resume(resume, gm)
         grpo["resume_from_checkpoint"] = resume
+    if preview:
+        print(f"[MERGE] {parent} -> {merged}", flush=True)
     else:
-        grpo["adapters"] = parent
-    if not preview:
         print(f"[SFT  ] verified | {parent}", flush=True)
+        merge_sft(
+            model,
+            parent,
+            merged,
+            {"base_model": identity["base_model"], "sft_identity": gm["sft_identity"]},
+        )
     launch("grpo", grpo, gm, preview)
 
 

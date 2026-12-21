@@ -10,6 +10,7 @@ from PIL import Image
 
 from src.prep.build import _has_valid_box
 from src.evaluation.compare import compare
+from src.evaluation.single import resolve_base_and_sft
 from src.train.launch import CONFIG, plan
 from src.train.vtool import apply_edit, parse, prompt, regions, reward
 
@@ -240,6 +241,61 @@ def test_launch_4b():
             assert meta["steps"] == (63 if phase == "sft" else 625)
 
 
+def test_resolve_base_and_sft():
+    assert CONFIG["sft"]["learning_rate"] == "1e-5"
+    assert CONFIG["grpo"]["num_generations"] == 8
+    assert CONFIG["grpo"]["generation_batch_size"] == 8
+    assert CONFIG["grpo"]["beta"] == "0.005"
+    assert CONFIG["grpo"]["temperature"] == "1.1"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        assert resolve_base_and_sft("base_4b", None) == ("base_4b", None)
+        sft_dir = root / "sft"
+        sft_ckpt = sft_dir / "checkpoint-63"
+        sft_ckpt.mkdir(parents=True)
+        (sft_dir / "profile.json").write_text(json.dumps({"phase": "sft"}))
+        assert resolve_base_and_sft("base_4b", str(sft_ckpt)) == ("base_4b", None)
+
+        legacy_dir = root / "legacy_grpo"
+        legacy_ckpt = legacy_dir / "checkpoint-50"
+        legacy_ckpt.mkdir(parents=True)
+        (legacy_dir / "profile.json").write_text(json.dumps({"phase": "grpo"}))
+        assert resolve_base_and_sft("base_4b", str(legacy_ckpt)) == ("base_4b", None)
+
+        merged_dir = sft_dir / "merged"
+        merged_dir.mkdir()
+        (merged_dir / "config.json").write_text("{}")
+        (sft_ckpt / "adapter_config.json").write_text("{}")
+        grpo_dir = root / "grpo"
+        grpo_ckpt = grpo_dir / "checkpoint-50"
+        grpo_ckpt.mkdir(parents=True)
+        (grpo_dir / "profile.json").write_text(
+            json.dumps(
+                {
+                    "phase": "grpo",
+                    "sft_merged": str(merged_dir),
+                    "sft_checkpoint": str(sft_ckpt),
+                }
+            )
+        )
+        assert resolve_base_and_sft("base_4b", str(grpo_ckpt)) == (
+            str(merged_dir),
+            None,
+        )
+        (merged_dir / "config.json").unlink()
+        assert resolve_base_and_sft("base_4b", str(grpo_ckpt)) == (
+            "base_4b",
+            str(sft_ckpt),
+        )
+        (sft_ckpt / "adapter_config.json").unlink()
+        try:
+            resolve_base_and_sft("base_4b", str(grpo_ckpt))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Expected ValueError when both SFT paths are absent")
+
+
 def main():
     tests = [
         test_reward_single_and_cot,
@@ -250,6 +306,7 @@ def main():
         test_compare_bootstrap,
         test_posix_arcname,
         test_launch_4b,
+        test_resolve_base_and_sft,
     ]
     for fn in tests:
         fn()
