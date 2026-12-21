@@ -5,7 +5,7 @@
 
 ## 选择检查点
 
-将 `RUN` 换成训练日志中 GRPO 的 `[READY]` 目录。默认评测 pilot 所有已保存的检查点，
+将 `RUN` 换成训练日志中 GRPO 的 `[READY]` 目录。pilot 默认只评估最新可用的检查点，传入 `--interval 1` 可遍历全部。
 full 评测 100 的倍数及末步。可用 `--interval` 指定间隔。按题型比例固定抽取 `chart_val` 的 128 题初筛，含 51 道横向和 77 道纵向题。正式选点用全部 813 题。
 
 ```bash
@@ -13,6 +13,11 @@ RUN=outputs/full/实际运行目录/grpo
 uv run --locked --extra gpu python -m src.evaluation.validate --run "$RUN"
 uv run --locked --extra gpu python -m src.evaluation.validate --run "$RUN" --limit 0
 ```
+
+加 `--limit 128 --prefix 36 --batch-size 4` 只检查固定 128 题的前 36 题，结果写入同目录
+`summary-prefix36.json`。前缀仅用于快速排查，题型比例可能与完整样本不同。
+去掉 `--prefix` 后继续补齐剩余题目。前缀要在完整批次处结束，保持其他参数和权重不变。
+直接修改 `--limit` 会重新选题。`--max-new-tokens` 默认 512，改动后单独存放结果，避免混用。
 
 验证 GRPO 时会在相同分辨率下加入基座和对应 SFT。请保留 SFT 检查点。
 准确率相同依次优先基座、SFT、较早的 GRPO。若基座最佳，推理时省略 `--adapter`。

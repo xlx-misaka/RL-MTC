@@ -359,6 +359,7 @@ def eval_job(
     reader: str = "",
     validation_run: str = "",
     interval: int = 0,
+    prefix: int = 0,
     model: str = "4b",
     adapter: str = "",
     split: str = "chart_val",
@@ -387,9 +388,12 @@ def eval_job(
                 str(limit),
                 "--interval",
                 str(interval),
+                "--prefix", str(prefix),
+                "--max-new-tokens", str(max_new_tokens),
                 "--batch-size",
                 str(batch_size),
-            ]
+            ],
+            commit_interval=120,
         )
         return
     cmd = build_eval_cmd(
@@ -427,6 +431,7 @@ def main(
     task: str = "preflight",
     run_dir: str = "",
     interval: int = 0,
+    prefix: int = 0,
     gpu: str = "L40S",
     memory: int = 0,
     models: str = "4b",
@@ -507,7 +512,13 @@ def main(
     elif task == "validate":
         if not run_dir:
             raise ValueError("Specify --run-dir from the READY log")
+        if min(limit, prefix, interval) < 0 or min(max_new_tokens, batch_size) < 1:
+            raise ValueError("Invalid validation parameters")
+        if prefix > (limit or 128) or (0 < prefix < (limit or 128) and prefix % batch_size):
+            raise ValueError("--prefix must fit the selection and end on a batch boundary")
         _with_runtime(eval_job, gpu=gpu, hf_secret=hf_secret).remote(
+            prefix=prefix,
+            max_new_tokens=max_new_tokens,
             validation_run=run_dir,
             model=model,
             limit=limit or 128,

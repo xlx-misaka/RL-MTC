@@ -117,12 +117,16 @@ run=/vol/outputs/full/实际运行目录/grpo
 
 ## 验证选点与协同评估
 
-评测顺序和指标见[评测指南](evaluation.md)。使用上节的 `run` 指向当前 GRPO 目录。先用 128 题筛选，再用 813 题复核。
+评测顺序和指标见[评测指南](evaluation.md)。使用上节的 `run` 指向当前 GRPO 目录。pilot 默认比较基座、SFT 和最新检查点。加 `--interval 1` 才会遍历全部检查点。
 仅评 4B 时，跳过 8B 下载和 `collab` 循环。
 
 ```bash
+# 快速检查同一批题的前 36 题。保持批量和生成上限与已有缓存一致。
 "${job[@]}" --task validate --model 4b --run-dir "$run" \
-  --limit 128 --batch-size 2
+  --limit 128 --batch-size 4 --prefix 36
+# 需要完整初筛时再继续补齐
+"${job[@]}" --task validate --model 4b --run-dir "$run" \
+  --limit 128 --batch-size 4
 "${job[@]}" --task validate --model 4b --run-dir "$run" \
   --limit 813 --batch-size 2
 # 新划分的表格验证集，仅适用于确认留出的运行

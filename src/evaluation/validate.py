@@ -33,14 +33,20 @@ def checkpoints(run, interval):
             yield int(step), path
 
 
-def validate(run, model, data, interval=0, limit=128, batch_size=1, split="chart_val"):
+def validate(run, model, data, interval=0, limit=128, batch_size=1, split="chart_val",
+             prefix=0, max_new_tokens=512):
     run, model, data = Path(run), Path(model), Path(data)
     profile = json.loads((run / "profile.json").read_text(encoding="utf-8"))
+    latest_only = interval == 0 and profile.get("stage") == "pilot"
     if interval == 0:
-        interval = 1 if profile.get("stage") == "pilot" else 100
+        interval = 1 if latest_only else 100
     if min(interval, batch_size) < 1 or limit < 0:
         raise ValueError("Expected positive interval, batch size and nonnegative limit")
+    if prefix < 0 or max_new_tokens < 1:
+        raise ValueError("Invalid prefix or generation budget")
     available = sorted(checkpoints(run, interval))
+    if latest_only:
+        available = available[-1:]
     if not available:
         raise ValueError(
             "No eligible saved adapters. Pass the run directory and check --interval."
@@ -59,8 +65,11 @@ def validate(run, model, data, interval=0, limit=128, batch_size=1, split="chart
         if not profile.get("table_val_sha256") or profile["table_val_sha256"] != table_holdout_hash(data):
             raise ValueError("Cannot verify table holdout for this training run")
     records, _ = evaluation_rows(data, split, limit)
-    ids = [r["id"] for r in records]
-    output = run / "validation" / f"{split}-{limit or 'all'}"
+    if prefix > len(records) or (0 < prefix < len(records) and prefix % batch_size):
+        raise ValueError("--prefix must fit the selection and end on a batch boundary")
+    ids = [r["id"] for r in records[:prefix or None]]
+    suffix = "" if max_new_tokens == 512 else f"-tokens{max_new_tokens}"
+    output = run / "validation" / f"{split}-{limit or 'all'}{suffix}"
     output.mkdir(parents=True, exist_ok=True)
     candidates = []
     if profile.get("phase") == "grpo":
@@ -76,7 +85,9 @@ def validate(run, model, data, interval=0, limit=128, batch_size=1, split="chart
     candidates.extend((profile.get("phase", "grpo"), step, path) for step, path in available)
     scores = []
     baseline = None
-    for phase, step, adapter in candidates:
+    print(f"[PLAN ] {len(candidates)} models x {len(ids)} questions before cache reuse", flush=True)
+    for index, (phase, step, adapter) in enumerate(candidates, 1):
+        print(f"[MODEL] {index}/{len(candidates)} {phase} {step or ''}", flush=True)
         path = output / f"{step if step is not None else phase}.jsonl"
         subprocess.run([
             sys.executable, "-m", "src.evaluation.single",
@@ -84,9 +95,10 @@ def validate(run, model, data, interval=0, limit=128, batch_size=1, split="chart
             *(["--adapter", str(adapter)] if adapter else []),
             "--data", str(data), "--limit", str(limit),
             "--batch-size", str(batch_size), "--image-tokens", str(profile["image_tokens"]),
+            "--max-new-tokens", str(max_new_tokens), "--stop-after", str(prefix),
             "--resume", "--out", str(path),
         ], check=True)
-        rows = list(map(json.loads, path.read_bytes().splitlines()))
+        rows = list(map(json.loads, path.read_bytes().splitlines()[:prefix or None]))
         if [r["id"] for r in rows] != ids or any(r["correct"] not in (0, 1) for r in rows):
             raise ValueError(f"Incomplete or invalid validation: {path}")
         edited = [r for r in rows if r.get("tool")]
@@ -102,7 +114,7 @@ def validate(run, model, data, interval=0, limit=128, batch_size=1, split="chart
         if phase == "sft" and step is None:
             baseline = rows
         if baseline is not None and phase == "grpo":
-            score["vs_sft"] = compare(output / "sft.jsonl", path)
+            score["vs_sft"] = compare(output / "sft.jsonl", path, limit=prefix or None)
             pairs = [(a["correct"], b["correct"]) for a, b in zip(baseline, rows, strict=True)]
             score["vs_sft"].update(gained=pairs.count((0, 1)), lost=pairs.count((1, 0)))
         scores.append(score)
@@ -115,9 +127,11 @@ def validate(run, model, data, interval=0, limit=128, batch_size=1, split="chart
         "split": split, "n": len(ids), "scores": scores, "best": best,
         "recommended": recommended,
     }
-    temp = output / "summary.tmp"
+    report.update(prefix=prefix, max_new_tokens=max_new_tokens)
+    name = f"summary-prefix{prefix}" if prefix else "summary"
+    temp = output / f"{name}.tmp"
     temp.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    temp.replace(output / "summary.json")
+    temp.replace(output / f"{name}.json")
     print(
         f"[BEST ] {best['path']} | {split}={best['accuracy']:.2%} | tool_rate={best['tool_rate']:.2%} | n={len(ids)}"
     )
@@ -131,8 +145,10 @@ if __name__ == "__main__":
     cli.add_argument("--run", type=Path, required=True)
     cli.add_argument("--model", type=Path, default=Path(PLANNER))
     cli.add_argument("--data", type=Path, default=Path("data/vtool"))
-    cli.add_argument("--interval", type=int, default=0, help="0 selects all pilot saves or every 100 steps for full")
+    cli.add_argument("--interval", type=int, default=0, help="0 selects latest pilot save or every 100 steps for full")
     cli.add_argument("--limit", type=int, default=128)
     cli.add_argument("--split", choices=("chart_val", "table_val"), default="chart_val")
     cli.add_argument("--batch-size", type=int, default=1)
+    cli.add_argument("--prefix", type=int, default=0, help="Score the first N rows of the same selection")
+    cli.add_argument("--max-new-tokens", type=int, default=512)
     validate(**vars(cli.parse_args()))

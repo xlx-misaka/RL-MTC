@@ -130,6 +130,13 @@ class Integrity(TestCase):
                 report = validate(run, root, root)
                 self.assertEqual(report["best"]["phase"], "grpo")
                 self.assertEqual(report["recommended"]["phase"], "sft")
+                short = validate(run, root, root, prefix=1)
+                self.assertEqual(short["scores"][-1]["vs_sft"]["n"], 1)
+                folder = run / "validation/chart_val-128"
+                self.assertTrue((folder / "summary-prefix1.json").is_file())
+                self.assertEqual(json.loads((folder / "summary.json").read_text())["n"], 2)
+                with self.assertRaisesRegex(ValueError, "batch boundary"):
+                    validate(run, root, root, prefix=1, batch_size=2)
                 self.assertRaisesRegex(ValueError, "holdout", validate, run, root, root, split="table_val")
 
     def test_validate(self):
@@ -159,6 +166,8 @@ class Integrity(TestCase):
                 report = validate(root, root, root)
                 (root / "profile.json").write_text('{"image_tokens":768,"stage":"pilot"}')
                 pilot = validate(root, root, root)
+                all_saved = validate(root, root, root, interval=1, max_new_tokens=96)
+                self.assertTrue((root / "validation/chart_val-128-tokens96/summary.json").exists())
                 model_dir = root / "model"
                 model_dir.mkdir()
                 (model_dir / "model.safetensors").write_bytes(b"weights")
@@ -181,8 +190,10 @@ class Integrity(TestCase):
                 self.assertRaisesRegex(
                     ValueError, "Base model differs", validate, root, model_dir, root
                 )
-            self.assertEqual([r["step"] for r in pilot["scores"]], [50, 100, 200, 225])
+            self.assertEqual([r["step"] for r in pilot["scores"]], [225])
+            self.assertEqual([r["step"] for r in all_saved["scores"]], [50, 100, 200, 225])
             self.assertTrue(all(r["tool_rate"] == 0.0 for r in pilot["scores"]))
-            self.assertEqual(pilot["best"]["step"], 50)
+            self.assertEqual(pilot["best"]["step"], 225)
+            self.assertEqual(all_saved["best"]["step"], 50)
             self.assertEqual(report["best"]["step"], 200)
             self.assertEqual([r["step"] for r in report["scores"]], [100, 200, 225])

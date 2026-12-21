@@ -7,9 +7,11 @@ from collections import defaultdict
 from pathlib import Path
 
 
-def read(path):
+def read(path, limit=None):
     result = {}
     for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if limit and len(result) >= limit:
+            break
         row = json.loads(line)
         if row["id"] in result:
             raise ValueError("duplicate id")
@@ -17,8 +19,8 @@ def read(path):
     return result
 
 
-def compare(before, after):
-    a, b = read(before), read(after)
+def compare(before, after, *, limit=None):
+    a, b = read(before, limit), read(after, limit)
     if not a or a.keys() != b.keys():
         raise ValueError("different or empty sample sets")
     groups = defaultdict(list)

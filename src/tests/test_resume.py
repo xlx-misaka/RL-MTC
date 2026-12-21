@@ -39,11 +39,18 @@ class Resume(TestCase):
                 str(out),
             ]
             with patch("src.evaluation.single.load_generator") as load, patch("sys.argv", cli):
-                load.return_value.side_effect = [["5"], RuntimeError("interrupted")]
+                cli.extend(["--stop-after", "1"])
+                load.return_value.side_effect = [["5"]]
+                evaluation.main()
+                self.assertEqual(len(out.read_text().splitlines()), 1)
+                manifest = json.loads((root / "predictions.jsonl.config.json").read_bytes())
+                self.assertNotIn("stop_after", manifest)
+                cli[-2:] = ["--resume"]
+                load.return_value.side_effect = [RuntimeError("interrupted")]
                 with self.assertRaisesRegex(RuntimeError, "interrupted"):
                     evaluation.main()
                 self.assertEqual(len(out.read_text().splitlines()), 1)
-                cli.append("--resume")
+
                 load.return_value.side_effect = [["5"]]
                 evaluation.main()
                 self.assertEqual(
@@ -53,6 +60,10 @@ class Resume(TestCase):
                 load.reset_mock()
                 evaluation.main()
                 load.assert_not_called()
+                cli.extend(["--stop-after", "1"])
+                evaluation.main()
+                load.assert_not_called()
+                self.assertEqual(len(out.read_text().splitlines()), 2)
                 cli.remove("--direct")
                 with self.assertRaisesRegex(ValueError, "mismatch"):
                     evaluation.main()

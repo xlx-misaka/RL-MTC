@@ -97,12 +97,12 @@ def load_generator(model_path, adapter, image_tokens, max_new_tokens, batch_size
             return_tensors="pt",
             padding=len(texts) > 1,
         ).to("cuda")
-        y = model.generate(**x, max_new_tokens=max_new_tokens, do_sample=False)
+        y = model.generate(**x, max_new_tokens=max_new_tokens, do_sample=False, use_cache=True)
         prompt_len = x.input_ids.shape[1]
-        return [
-            processor.decode(seq[prompt_len:], skip_special_tokens=True).strip()
-            for seq in y
-        ]
+        tokens = y[:, prompt_len:].cpu()
+        print(f"[DECODE] batch={len(texts)} prompt_width={prompt_len} generated_width={tokens.shape[1]}",
+              flush=True)
+        return [s.strip() for s in processor.batch_decode(tokens, skip_special_tokens=True)]
 
     return generate_batch
 
@@ -135,13 +135,21 @@ def main():
     cli.add_argument("--batch-size", type=int, default=1)
     cli.add_argument("--resume", action="store_true")
     cli.add_argument("--out", type=Path, required=True)
+    cli.add_argument("--stop-after", type=int, default=0)
     a = cli.parse_args()
+    # This is a work limit, not part of the prediction identity. Keep old manifests valid.
+    stop_after = vars(a).pop("stop_after")
 
     if a.batch_size < 1:
         raise ValueError("--batch-size must be >= 1")
     rows = prepare(a, a.out.with_suffix(a.out.suffix + ".config.json"))
     results = completed(a.out, rows)
+    if stop_after < 0 or (0 < stop_after < len(rows) and stop_after % a.batch_size):
+        raise ValueError("--stop-after must end on a batch boundary")
+    rows = rows[:stop_after or None]
+    results = results[:len(rows)]
     pending = rows[len(results) :]
+    print(f"[CACHE] {a.out.name} saved={len(results)} pending={len(pending)}", flush=True)
     if not pending:
         _print_summary(results)
         return
@@ -149,10 +157,12 @@ def main():
     generate_batch = load_generator(
         a.model, a.adapter, a.image_tokens, a.max_new_tokens, a.batch_size
     )
+    started = time.perf_counter()
     mode = "a" if a.resume else "x"
     with a.out.open(mode, encoding="utf-8") as dest:
         for start_idx in range(0, len(pending), a.batch_size):
             batch = pending[start_idx : start_idx + a.batch_size]
+            batch_start = time.perf_counter()
             images = []
             edited_images = []
             try:
@@ -165,7 +175,8 @@ def main():
                 ]
                 t0 = time.perf_counter()
                 firsts = generate_batch(messages_list, [[im] for im in images])
-                t1_per_item = (time.perf_counter() - t0) / len(batch)
+                first_end = time.perf_counter()
+                t1_per_item = (first_end - t0) / len(batch)
 
                 finals = list(firsts)
                 calls = []
@@ -187,6 +198,7 @@ def main():
                         followup_messages.append(msgs)
                         followup_images.append([im, edited])
 
+                edit_end = time.perf_counter()
                 t2_per_item = 0.0
                 if followup_indices:
                     t2_start = time.perf_counter()
@@ -214,7 +226,14 @@ def main():
                     }
                     results.append(row)
                     print(json.dumps(row, ensure_ascii=False), file=dest, flush=True)
-                print(f"[EVAL ] {len(results)}/{len(rows)}", flush=True)
+                elapsed = time.perf_counter() - started
+                eta = elapsed * (len(rows) - len(results)) / (start_idx + len(batch))
+                print(
+                    f"[EVAL ] {len(results)}/{len(rows)} {a.out.stem} | read={t0-batch_start:.2f}s "
+                    f"first={first_end-t0:.2f}s edit={edit_end-first_end:.2f}s "
+                    f"second={t2_per_item*len(followup_indices):.2f}s | model ETA={eta/60:.1f}min",
+                    flush=True,
+                )
             finally:
                 for im in images:
                     im.close()

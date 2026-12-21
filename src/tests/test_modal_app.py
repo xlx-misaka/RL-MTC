@@ -229,10 +229,14 @@ class ModalAppHelpers(TestCase):
                     self.assertIn(self.mod.READER, cmd)
                     self.assertNotIn("--reader", cmd)
                     self.assertIn("outputs/eval/chart_val.jsonl", cmd)
-            self.mod.main(task="validate", run_dir="outputs/run/grpo")
+            with self.assertRaisesRegex(ValueError, "batch boundary"):
+                self.mod.main(task="validate", run_dir="outputs/run/grpo", prefix=35)
+            self.mod.main(task="validate", run_dir="outputs/run/grpo", prefix=36, max_new_tokens=96)
             args = runtime.return_value.remote.call_args.kwargs
             self.assertEqual(args["validation_run"], "outputs/run/grpo")
             self.assertEqual(args["limit"], 128)
+            self.assertEqual(args["prefix"], 36)
+            self.assertEqual(args["max_new_tokens"], 96)
             self.mod.main(task="collab", model="4b", reader="8b", text_ablation=True)
             args = runtime.return_value.remote.call_args.kwargs
             self.assertTrue(args["text_ablation"])
