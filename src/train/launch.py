@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TypedDict
 
+from src.train.demos import QUOTAS, SMOKE
 from src.weights import PLANNER, check_planner_path
 from src.train.checkpoint import (
     fingerprint,
@@ -111,8 +112,10 @@ def generation_batch(micro, resample):
     return CONFIG["grpo"]["num_generations"] if resample else size
 
 
-def plan(stage, tier, model, run, phase, examples=1000, *, micro_batch=None,
+def plan(stage, tier, model, run, phase, examples=None, *, micro_batch=None,
          resample=False, isolated_size=None, overrides=None):
+    if examples is None:
+        examples = sum((SMOKE if stage == "smoke" else QUOTAS).values())
     model = Path(model).resolve()
     check_planner_path(model)
     split, steps, save = CONFIG["stages"][stage]
@@ -371,7 +374,7 @@ def prepare_data(data, prepared, split, smoke, imported_examples=None):
         splits = (
             [split]
             if imported_examples
-            else sorted({split, "pilot_5000", "chart_val", "chart_test", "table_test"})
+            else sorted({split, "pilot_5000", "chart_val", "chart_test", "table_test", "teacher"})
         )
         for name in splits:
             index = local / f"{name}.jsonl"
@@ -420,14 +423,18 @@ def filter_grpo(prepared, data, manifest, expected_digest, multiple):
     path = prepared / "grpo.jsonl"
     lines = [line for line in path.read_bytes().splitlines()
              if json.loads(line)["images"][0] not in excluded]
+    return complete_groups(path, lines, multiple)
+
+
+def complete_groups(path, lines, multiple):
     if len(lines) < multiple:
-        raise ValueError("Insufficient GRPO questions after SFT image exclusion")
+        raise ValueError("Insufficient GRPO questions")
     padding = -len(lines) % multiple
     if padding:
         import random
-        lines.extend(random.Random(42).sample(lines, padding))
+        lines = lines + random.Random(42).sample(lines, padding)
     path.write_bytes(b"\n".join(lines) + b"\n")
-    print(f"[DATA ] isolated GRPO | unique={len(lines)-padding} | padding={padding}")
+    print(f"[DATA ] GRPO | unique={len(lines)-padding} | padding={padding}")
     return len(lines), padding
 
 
@@ -460,7 +467,7 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
     check_model(model, preview)
     split = CONFIG["stages"][stage][0]
     prepared = run / "prepared"
-    examples = 32 if stage == "smoke" else 1000
+    examples = sum((SMOKE if stage == "smoke" else QUOTAS).values())
     identity = {}
     phase = None
     step = 0
@@ -534,14 +541,20 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
             holdout = table_holdout_hash(data)
             if not imported or imported.get("table_val_sha256") == holdout:
                 identity["table_val_sha256"] = holdout
+        groups = CONFIG["grpo"]["effective_batch_size"] // CONFIG["grpo"]["num_generations"]
         if isolate_sft:
             source = init_from_sft.parent.parent / "prepared" if init_from_sft is not None else prepared
-            groups = CONFIG["grpo"]["effective_batch_size"] // CONFIG["grpo"]["num_generations"]
             size, padding = filter_grpo(
                 prepared, data, source / "manifest.jsonl", identity["demo_sha256"],
                 groups if stage == "full" else 1,
             )
             identity.update(isolated_size=size, padding=padding)
+        elif stage == "full":
+            path = prepared / "grpo.jsonl"
+            size, padding = complete_groups(path, path.read_bytes().splitlines(), groups)
+            if size != CONFIG["stages"]["full"][1] * groups:
+                raise ValueError("Full GRPO step count does not match the training pool")
+            identity.update(padding=padding)
     elif isolate_sft:
         if resume:
             identity.update(isolated_size=profile["isolated_size"], padding=profile["padding"])

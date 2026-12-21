@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import hashlib
 import io
 import json
 from collections import Counter
@@ -10,20 +11,40 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image
 
-from src.train.demos import action, build
+from src.train.demos import QUOTAS, action, annotations, build
 from src.train.vtool import apply_edit, parse, prompt, regions, reviewed_rows, reward
 
 
-def check_demos(data):
+def check_demos(data, full=False):
     pool = {
         row["id"]: row
         for row in reviewed_rows(data / "pilot_5000.jsonl")
     }
-    assert len(pool) == 4960
+    assert len(pool) == 4920
+    assert pool["chart_train-10043"]["solution"] == "2.28"
+    assert "chart_train-13097" not in pool
+    assert len(list(reviewed_rows(data / "smoke_32.jsonl"))) == 31
+    assert len({(r["images"][0], r["messages"][0]["content"].casefold().strip())
+                for r in pool.values()}) == len(pool)
+    labels = annotations(Path(__file__).parents[1] / "train/visual_review.jsonl")
     from src.train.vtool import table_validation
     held = table_validation(data)
     assert len(held) == 37
     assert not {r["images"][0] for r in held} & {r["images"][0] for r in pool.values()}
+    if full:
+        # Re-encoded PNGs can have different file hashes but identical pixels.
+        def pixels(path):
+            with Image.open(data / path) as im:
+                return im.size, hashlib.sha256(im.convert("RGB").tobytes()).digest()
+
+        evaluation = {r["images"][0] for r in held}
+        for split in ("chart_val", "chart_test", "table_test"):
+            with (data / f"{split}.jsonl").open(encoding="utf-8") as stream:
+                evaluation.update(json.loads(line)["images"][0] for line in stream)
+        held_pixels = {pixels(path): path for path in evaluation}
+        for path in {r["images"][0] for r in pool.values()}:
+            match = held_pixels.get(pixels(path))
+            assert match is None, (path, match)
     choice = action(pool["table_train-332"])
     assert choice is not None and choice[0] != "keep"
     assert pool["chart_train-11103"]["solution"] == "3836"
@@ -31,18 +52,30 @@ def check_demos(data):
     assert not pool.keys() & {"chart_train-2894", "chart_train-9462", "chart_train-11985"}
     with TemporaryDirectory() as folder:
         dest = Path(folder)
-        assert build(data, dest, smoke=True) == 32
+        size = sum(QUOTAS.values()) if full else 32
+        assert build(data, dest, smoke=not full) == size
         manifest = (dest / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
         examples = (dest / "sft.jsonl").read_text(encoding="utf-8").splitlines()
-        assert len(manifest) == 32
+        rows = list(map(json.loads, manifest))
+        assert len({r["image"] for r in rows}) == len(rows) == size
+        if full:
+            assert labels.keys() <= {r["id"] for r in rows}
+            assert Counter(r["action"] for r in rows) == QUOTAS
+            assert sum(r["id"].startswith("table_") for r in rows) >= 100
+            assert sum(len(r["ids"]) > 1 for r in rows) >= 180
+            for tool in ("box", "highlight", "keep"):
+                axes = Counter(r["ids"][0][0] for r in rows if r["action"] == tool)
+                print(tool, dict(axes))
+                assert min(axes["X"], axes["Y"]) >= (axes["X"] + axes["Y"]) / 4 > 0
         for record, example in zip(
-            map(json.loads, manifest), map(json.loads, examples), strict=True
+            rows, map(json.loads, examples), strict=True
         ):
             row = pool[record["id"]]
-            assert action({**row, "solution": "unrelated"}) == (
-                record["action"],
-                record["ids"],
-            )
+            assert Path(example["images"][0]) == (data / row["images"][0]).resolve()
+            if not full or record["id"] in labels:
+                label = labels[record["id"]]
+                assert record["origin"] == label.get("origin", "reviewed")
+                assert (record["action"], record["ids"]) == (label["tool"], label["ids"])
             msgs = example["messages"]
             assert msgs[0]["content"] == prompt(row)
             assert reward(msgs[-1]["content"], row["solution"]) == 1
@@ -64,8 +97,8 @@ def check_demos(data):
     print("SFT demonstrations OK")
 
 
-def check(data, swift):
-    check_demos(data)
+def check(data, swift, full=False):
+    check_demos(data, full)
     assert reward("<answer>1,000</answer>", "1000.0") == 1
     assert reward("1%", "1") == reward("answer 2", "2") == 0
     assert reward('{"tool":"box","ids":["X1"]}', "1") == 0
@@ -91,6 +124,8 @@ def check(data, swift):
         for r in rows:
             stats["table" if r["metadata"].get("type") == "table" else "chart"] += 1
             path = data / r["images"][0]
+            if full and path not in splits[split]:
+                assert hashlib.sha256(path.read_bytes()).hexdigest() == path.stem
             boxes = regions(r)
             with Image.open(path) as im:
                 for _, (x, y, a, b) in boxes.values():
@@ -157,5 +192,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--data", type=Path, default=Path("data/vtool"))
     p.add_argument("--swift", action="store_true")
+    p.add_argument("--full", action="store_true", help="Replay all SFT edits and verify image hashes")
     a = p.parse_args()
-    check(a.data, a.swift)
+    check(a.data, a.swift, a.full)

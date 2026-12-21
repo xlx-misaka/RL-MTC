@@ -41,9 +41,11 @@ uv run --locked --extra gpu python -m src.tests.test_turn
 
 ## 检查示范
 
+新版训练从头运行 SFT。旧的 `--init-from-sft` 会跳过新示范，旧运行的 `--resume` 与新训练池摘要不兼容。
+
 用 `uv run --locked python -m src.train.demos --out /tmp/rlmtc-review` 单独生成预览，训练会生成自己的副本。
 按行对照 `manifest.jsonl` 的题目、动作和 `sft.jsonl` 的图片路径。建议每个动作抽查 25 条，
-至少 23 条应保留单位、列名和比较对象。若定位错误，先修规则，必要时将示范减至 500 条。
+至少 23 条应保留单位、列名和比较对象。若定位错误，先复核标注和区域坐标。
 训练题只用于诊断，选模型使用留出的验证集。
 
 ## 训练规模与显存
@@ -51,8 +53,8 @@ uv run --locked --extra gpu python -m src.tests.test_turn
 | 规模 | SFT 示范 / 更新步数 | GRPO 更新步数 | 用途 |
 | --- | --- | ---: | --- |
 | `smoke` | 32 / 2 | 4 | 检查工具交互、两阶段交接和保存 |
-| `pilot` | 最多 1,000 / 63 | 50 | 测显存和耗时 |
-| `full` | 最多 1,000 / 63 | 620 | 在留出验证图片后的 4,960 条训练题上正式训练 |
+| `pilot` | 2,000 / 125 | 50 | 测显存和耗时 |
+| `full` | 2,000 / 125 | 615 | 在留出验证图片后的 4,920 条训练题上正式训练 |
 
 [训练配置](../src/train/profiles.json) 由三个规模共用。默认使用首张可见卡，按检测到的显存自动选档。
 用 `--gpus 1` 选择第二张卡，`--memory 40` 可手动降档。无 GPU 时可以预览两阶段命令。
@@ -83,7 +85,7 @@ uv run --no-project --python 3.11 bash src/train/run.sh smoke --dry-run
   学习率 `5e-6`，KL 系数 `0.005`。每题采样 8 条，最多编辑一次，每轮最多生成 512 token。
   只按答案正确与否给 1 或 0 分。详见 [阶段交接](architecture.md#grpo-如何接续-sft)。
 - **训练量** smoke 每步 32 条，pilot 和 full 每步 64 条，分别每 4、10、50 步及末步保存。
-  默认 full 覆盖 4,960 题。若显存不足，先降低微批量，再降低 `IMAGE_MAX_TOKEN_NUM`，评测保持同一上限。
+  默认 full 覆盖 4,920 题，每步 8 题，恰好整除，无需补采。若显存不足，先降低微批量，再降低 `IMAGE_MAX_TOKEN_NUM`，评测保持同一上限。
 
 ### 训练对照选项
 
@@ -95,7 +97,7 @@ uv run --no-project --python 3.11 bash src/train/run.sh smoke --dry-run
 | `--grpo-rank 64` | 只将 GRPO LoRA 从 rank 32、alpha 64 调至 rank 64、alpha 128，保持缩放比。比较同一批验证题 |
 | `--pilot-steps 100` | 从 50 步增至 100 步，常规采样从 400 增至 800 个题位，使用原训练池，学习率调度也随总步数变化 |
 | `--init-from-sft 路径` | 导入已完成的 SFT 末步权重，保留原 `profile.json`。与 `--resume` 互斥 |
-| `--isolate-sft` | pilot/full 排除示范原图上的所有题目，需保留 `prepared/manifest.jsonl`。当前 full 剩 3,883 题，补 5 题后共 486 步 |
+| `--isolate-sft` | pilot/full 排除示范原图上的所有题目，需保留 `prepared/manifest.jsonl`。当前 full 剩 2,827 题，补 5 题后共 354 步 |
 | `--resample` | 全对或全错时最多再抽一组，有差异才替换。最多生成两倍轨迹，恢复后重试题目可能重复 |
 
 重采样依赖固定版本的 ms-swift 内部接口，升级后需复测。轨迹中 `selected` 标记是否入选，
@@ -125,7 +127,7 @@ uv run --no-project --python 3.11 bash src/train/run.sh smoke --dry-run
 
 按 [快速训练](../README.md#快速训练) 跑 smoke 和 pilot。确认双图反向传播、断点和验证集表现后，
 用 `uv run --locked --extra gpu bash src/train/run.sh full` 从头训练。
-按 pilot 平均每步秒数 × 620 ÷ 3,600 估算默认 full 的 GRPO 小时数，另计 SFT、保存与评测。
+按 pilot 平均每步秒数 × 615 ÷ 3,600 估算默认 full 的 GRPO 小时数，另计 SFT、保存与评测。
 
 每次启动生成 `outputs/<规模>/<运行名>/`。例如 `outputs/pilot/20261221-1244-pilot-ab12/`。
 运行名由北京时间、规模、可选标签和四位短 ID 组成。SwanLab 追加 `-sft` 或 `-grpo`。

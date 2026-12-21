@@ -36,8 +36,8 @@ uv run --locked --extra gpu python -m src.evaluation.validate --run "$RUN" --lim
 将两个路径替换为实际检查点。将图像上限设为训练时实际使用的值，示例为 896。
 
 ```bash
-SFT=outputs/full/实际运行目录/sft/checkpoint-63
-FINAL=outputs/full/实际运行目录/grpo/checkpoint-620
+SFT=outputs/full/实际运行目录/sft/checkpoint-125
+FINAL=outputs/full/实际运行目录/grpo/checkpoint-615
 export IMAGE_MAX_TOKEN_NUM=896
 for split in chart_test table_test; do
   out=outputs/eval/$split
@@ -86,7 +86,7 @@ uv run --locked --extra gpu python -m src.tests.check_weights \
 省略 `--adapter` 可在训练前只跑前两组。首次指定新输出目录。
 
 ```bash
-ADAPTER=/实际路径/4B实验/grpo/checkpoint-620
+ADAPTER=/实际路径/4B实验/grpo/checkpoint-615
 uv run --locked --extra gpu python -m src.evaluation.collab \
   --adapter "$ADAPTER" --split chart_val --limit 64 --image-tokens 896 \
   --batch-size 4 --system "" --out outputs/collab/val64

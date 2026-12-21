@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import random
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -221,3 +223,4 @@ if __name__ == "__main__":
     random.Random(42).shuffle(pilot)
     write("pilot_5000", pilot)
     write("smoke_32", pilot[:32])
+    subprocess.run([sys.executable, "-m", "src.prep.teacher"], check=True)

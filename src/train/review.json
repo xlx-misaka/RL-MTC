@@ -33,5 +33,341 @@
     "original": "2019",
     "corrected": "2018",
     "reason": "65.5, 72.38, 72.5 的中位数对应 2018 年。"
+  },
+  "chart_train-13557": {
+    "image": "images/137db25b3c23fe72c57fe2d23265a5e72d8e78cdcca2e6d23edb636fda712889.png",
+    "question": "<image>How much was Duke Energy's operating revenue in the fiscal year 2020?",
+    "original": "21720",
+    "corrected": null,
+    "reason": "题目问总营收，标答只取电力业务。"
+  },
+  "chart_train-9718": {
+    "image": "images/985fc672a3f9a5ba16215efc8ca17becc52233a169b1ebc8b18bb4ec74dc8d6e.png",
+    "question": "<image>In what year did political changes affect the appetite for long-term specialty commercial property investments on the European market?",
+    "original": "2016",
+    "corrected": null,
+    "reason": "图中没有事件年份依据。"
+  },
+  "chart_train-4103": {
+    "image": "images/de2983e932d0269ae0c1464e90309ae3544fc0616f173f884a425e845aea03b5.png",
+    "question": "<image>What is the average of all reasons?",
+    "original": "0.5333",
+    "corrected": null,
+    "reason": "图中用百分数，标答为小数，题目未指定输出单位。"
+  },
+  "chart_train-4608": {
+    "image": "images/179e5a731b6dd3603645582b58e7d379a1ff53ad892c2fa40d8b74754abc4072.png",
+    "question": "<image>How many cases do North and South America contribute?",
+    "original": "744",
+    "corrected": null,
+    "reason": "地区划分与题意不符，不能相加得到病例数。"
+  },
+  "chart_train-11928": {
+    "image": "images/724035c476131204509a7d3d5804de2ebcbc2a70443bd49ff530b2395596fb78.png",
+    "question": "<image>How many people lived in the Louisville/Jefferson County metropolitan area in 2019?",
+    "original": "1259553",
+    "corrected": null,
+    "reason": "柱上无精确人数。"
+  },
+  "chart_train-7395": {
+    "image": "images/052df10646728235140d8293db30af0aa15877e2b72df397e666e803c31eae0c.png",
+    "question": "<image>What was the wholesale e-commerce sales value of drugs and druggists' sundries from 2006 to 2019?",
+    "original": "615891",
+    "corrected": null,
+    "reason": "题目要求多年数据，图中电商系列不完整。"
+  },
+  "chart_train-7211": {
+    "image": "images/f5d033ce96a1179bd95025d4f4b50620c279d985e5f2cc374d9753c5ce0118af.png",
+    "question": "<image>What was the passenger numbers declined to in 2020 due to the coronavirus pandemic?",
+    "original": "0.51",
+    "corrected": null,
+    "reason": "缺少支持两位小数的标注。"
+  },
+  "table_train-615": {
+    "image": "images/da2a56c7fcc26ae6aabdebdce293817cc48a02430805822af4d8641bdf352ac7.jpg",
+    "question": "<image>You are asked to answer whether the statement is True or False based on given image. If it is true, return 1. If it is false, return 0. Return 0 or 1 only.\nStatement: 3 team have a score of 10.00 or less : geelong , north melbourne , and south melbourne",
+    "original": "1",
+    "corrected": null,
+    "reason": "澳式足球比分不是十进制小数，10.00的判断口径不清。"
+  },
+  "table_train-71": {
+    "image": "images/8768e434cae7679a4847225d1e34ea2ee4e385d28c9f428ed68ddd320d87550c.jpg",
+    "question": "<image>what was the first game to score more than 10 apps?",
+    "original": "2008",
+    "corrected": null,
+    "reason": "只有赛季统计，无法推断具体比赛。"
+  },
+  "table_train-690": {
+    "image": "images/40f163c09d3fe34797c44772308521d38b6678493edfca8b7521096b8ebb7007.jpg",
+    "question": "<image>adam shunk received the same score as what other competitor?",
+    "original": "Roman Fricke",
+    "corrected": null,
+    "reason": "最后两行的成绩位于2.27列而非结果列，避免错列示范。"
+  },
+  "table_train-110": {
+    "image": "images/f0a69585eaf1fcbb0cf89f92e1b4d8a7315fdef4284b827ccbfd957cf6a5c83f.jpg",
+    "question": "<image>which 2 stations are owned by riverfront broadcasting llc?",
+    "original": "KK93|The Dam",
+    "corrected": null,
+    "reason": "电台名称与呼号均能回答，原标答使用单竖线分隔。"
+  },
+  "table_train-546": {
+    "image": "images/4ac9c8dbef549636a9e6527971a993020c42246045d25293aa2906f9ebef548b.jpg",
+    "question": "<image>who is the only winning driver not from the us?",
+    "original": "Ludwig Heimrath",
+    "corrected": null,
+    "reason": "图片没有提供车手国籍。"
+  },
+  "chart_train-2397": {
+    "image": "images/4ccbdfa7af464c9be31425b2bbac7b09091b2b71feb7f318c808decfca3240be.png",
+    "question": "<image>What was the gross of Star Trek: Insurrection as of March 2017?",
+    "original": "70.19",
+    "corrected": null,
+    "reason": "全球和北美票房均有数字，原标答只采用北美。"
+  },
+  "chart_train-13468": {
+    "image": "images/8393f844f882a77a2f3f7f01643f2b524bbc2663ca3f20bf8ea950016f14bb76.png",
+    "question": "<image>How much was Facebook's advertising expense from 2014 to 2020?",
+    "original": "2260",
+    "corrected": null,
+    "reason": "原标答为末年费用，未说明是否求和。"
+  },
+  "chart_train-10355": {
+    "image": "images/b960365664f61422e4fce01c72b6aa2f40e9073219dec7495592e1b523b53dd7.png",
+    "question": "<image>How much did the pharmaceutical industry's wages and salaries grow from 2007 to 2008?",
+    "original": "13.9",
+    "corrected": null,
+    "reason": "增长率变化和单年增长率口径不同。"
+  },
+  "chart_train-4063": {
+    "image": "images/92229cb2cd933bc417c2f6c2b7e7d113a0b714c2a76389b81d0c75742392e663.png",
+    "question": "<image>What is the difference in value in India and Colombia who believes having an increasing number of people in their country makes it a worse place to live ?",
+    "original": "0.09",
+    "corrected": null,
+    "reason": "百分点和比例单位不一致。"
+  },
+  "chart_train-13594": {
+    "image": "images/c0a4ecaed64f43b6c500f4649fde6f556802754ec32718094feacb043f4f5343.png",
+    "question": "<image>How much did the number of suicides fluctuate between 2006 and 2016?",
+    "original": "2016",
+    "corrected": null,
+    "reason": "题目问变化量，标答为年份。"
+  },
+  "chart_train-6187": {
+    "image": "images/c100f5b3798b30ce151ef86373695784f0fee662bfc183f8c430c2ca32ad712f.png",
+    "question": "<image>How many people were intentionally killed in Barbados between 2010 and 2015?",
+    "original": "31",
+    "corrected": null,
+    "reason": "原标答为单年数量，区间总计为160。"
+  },
+  "chart_train-9104": {
+    "image": "images/a9b268b64837e31ba069f791eb1cecd3a50c4730db88df1b9311aa62b69039a4.png",
+    "question": "<image>How many nights were spent at tourist accommodation establishments in the Netherlands between 2007 and 2018?",
+    "original": "116.08",
+    "corrected": null,
+    "reason": "标答仅取最后一年，时间范围含义不明确。"
+  },
+  "chart_train-7090": {
+    "image": "images/a36ab6e44a5f51cecfd4695e8ec936e4ecc54b3416ec3bd43453e6d8d98c87db.png",
+    "question": "<image>What was the revenue from smartphone sales in the region from 2013 to 2018?",
+    "original": "254",
+    "corrected": null,
+    "reason": "标答仅取最后一年，时间范围含义不明确。"
+  },
+  "chart_train-1116": {
+    "image": "images/7cd62730ff312d853e61ea3cf560ccc2ac1170462f9bc0b77bfd2b67cf70d4b0.png",
+    "question": "<image>How many Canadian dollars worth of exports were there in 2019?",
+    "original": "1393",
+    "corrected": null,
+    "reason": "只能估读，无法从图上确定精确标答。"
+  },
+  "chart_train-704": {
+    "image": "images/f15176f36b2ccb71f6f799e7a8245174fbec58a2f62b749756bfe40d40101216.png",
+    "question": "<image>How much fruit juice and nectar was consumed in Germany in 2018?",
+    "original": "2342",
+    "corrected": "2321",
+    "reason": "德国 2018 年深色柱，原值为 2017 年。"
+  },
+  "chart_train-3128": {
+    "image": "images/0d0ab6a6ccfe3876a4c325afdef600f8e69ddd042488ac42cc52f489b6d9c527.png",
+    "question": "<image>How much fruit juice and nectar were consumed in the EU-28 countries in 2018?",
+    "original": "9187",
+    "corrected": "9067",
+    "reason": "EU28 2018 年深色柱，原值为 2017 年。"
+  },
+  "chart_train-8713": {
+    "image": "images/ffa7477543940aae1b64e6ee4449e980de4a993bf3fae7e62a7d7311ec982489.png",
+    "question": "<image>What was the value of the Chinese market for mechanical engineering in 2015?",
+    "original": "976.24",
+    "corrected": "1161.8",
+    "reason": "2015 年末柱，原值为 2014 年。"
+  },
+  "chart_train-10043": {
+    "image": "images/b1b4e44c7bb0f09cbad1433381291d779be7144aebd0fda7cde272764b42f49a.png",
+    "question": "<image>What was France's share of global GDP in 2020?",
+    "original": "2.27",
+    "corrected": "2.28",
+    "reason": "法国 2020 年柱，原值为 2022 年。"
+  },
+  "chart_train-9182": {
+    "image": "images/4f91d94f351427402b1e7161465786c84d67f80d9634a77fd723bfbd56f183e8.png",
+    "question": "<image>How much money did Etsy generate in marketplace revenues in 2020?",
+    "original": "422.5",
+    "corrected": "1303.13",
+    "reason": "2020 年 Marketplace，原值为 Services。"
+  },
+  "chart_train-11305": {
+    "image": "images/c58b18d63ac7b71df9ff685b1a50f9d79ff7dc1a2e552dd77ca35ad038edafa9.png",
+    "question": "<image>How many people were employed in Taiwan in 2018?",
+    "original": "11.5",
+    "corrected": "11.43",
+    "reason": "台湾 2018 年，原值为 2019 年。"
+  },
+  "chart_train-2836": {
+    "image": "images/344359ee8062f58b06c1d6618714dbe1425f331d26ae658251c985516933cef7.png",
+    "question": "<image>What country had the highest rate of heart transplants in 2019?",
+    "original": "Croatia",
+    "corrected": "Slovenia",
+    "reason": "2019 年深色柱中斯洛文尼亚最高。"
+  },
+  "chart_train-3035": {
+    "image": "images/2f548d4cb7a47e1506e80a3fc195d008199ca7d631a0350da245a024a6172c4d.png",
+    "question": "<image>What was the market value of retail property in 2016?",
+    "original": "340",
+    "corrected": "337",
+    "reason": "2016 年红色零售柱，原值为 2014 年。"
+  },
+  "chart_train-7160": {
+    "image": "images/bb053e4e2dd4c5f8ba2c8207f37a22a28654a003b69dbda0dde9c0d0b4a51fe4.png",
+    "question": "<image>How much money was invested in road transport infrastructure in Russia in 2008?",
+    "original": "9836",
+    "corrected": null,
+    "reason": "图中未标出精确数值，无法可靠核对标答。"
+  },
+  "chart_train-11439": {
+    "image": "images/bf7679485d0c696ae1e0e2a9853d58d7477ee48e2e7f78e25d29a8219f94823c.png",
+    "question": "<image>What was the revenue of the construction industry in the second quarter of 2015?",
+    "original": "16559635",
+    "corrected": null,
+    "reason": "图中未标出精确数值，无法可靠核对标答。"
+  },
+  "chart_train-13097": {
+    "image": "images/1414a91cc22477fa2e2bb698f79632788052d2c3a56f1a381c3f85af87ada385.png",
+    "question": "<image>What was Hasbro's total assets in 2020?",
+    "original": "10818.4",
+    "corrected": null,
+    "reason": "图中未标出精确数值，无法可靠核对标答。"
+  },
+  "chart_train-11480": {
+    "image": "images/ebe1e7771dedaa70c21ce1e4d3ec6ad80a2a3f5efd1a94d5ea567d25123d9fb9.png",
+    "question": "<image>How many students were registered at a public university during the 2018/19 academic year?",
+    "original": "1311800",
+    "corrected": null,
+    "reason": "图中未标出精确数值，无法可靠核对标答。"
+  },
+  "chart_train-12298": {
+    "image": "images/04e759c9908dbd47fa3d14b2e00b6bc46a3e06efc51623c56d6d49345d1072a6.png",
+    "question": "<image>How many people lived in the Baltimore-Columbia-Towson metropolitan area in 2019?",
+    "original": "2780055",
+    "corrected": null,
+    "reason": "图中未标出精确数值，无法可靠核对标答。"
+  },
+  "chart_train-9245": {
+    "image": "images/0f1fecbb1ff50c1237c8f3c04bb0fb0a080ab3c422de08718204f8edba580160.png",
+    "question": "<image>How many people crossed the Mediterranean Sea in October 2016?",
+    "original": "27384",
+    "corrected": null,
+    "reason": "图中未标出精确数值，无法可靠核对标答。"
+  },
+  "chart_train-11906": {
+    "image": "images/7a9803d9469dc754375311d7be5cacdc964a0d546284c41c87be61a19a070765.png",
+    "question": "<image>How many people lived in the Charlotte-Concord-Gastonia metropolitan area in 2019?",
+    "original": "2636883",
+    "corrected": null,
+    "reason": "图中未标出精确数值，无法可靠核对标答。"
+  },
+  "chart_train-6601": {
+    "image": "images/db8323a80c703176cb013ac45c61a11771bc5691fcf0b2fbfcbc8f5c35dd6b4d.png",
+    "question": "<image>What was the total investment in Poland's road transport infrastructure in 2019?",
+    "original": "2415.4",
+    "corrected": null,
+    "reason": "图中未标出精确数值，无法可靠核对标答。"
+  },
+  "chart_train-8974": {
+    "image": "images/75d5206ec60ef9031226ee73b5a607f2c16f5c2015cb0c5c358e1b7234beb929.png",
+    "question": "<image>What was the energy expenditure relative to GDP in 2000?",
+    "original": "6.9",
+    "corrected": null,
+    "reason": "图中未标出精确数值，无法可靠核对标答。"
+  },
+  "chart_train-2357": {
+    "image": "images/719c5e054eb85fde66ebc7bf33630bdaad44d91fe9c0560a3095001d28818b42.png",
+    "question": "<image>Who is the current president of Ukraine?",
+    "original": "Petro Poroshenko",
+    "corrected": null,
+    "reason": "选举比例无法确定现任总统。"
+  },
+  "chart_train-6028": {
+    "image": "images/27f1f1df5920a36f856f5cbe01fc5932d8535fd83b9ee6202bd9fdaa60eb23f0.png",
+    "question": "<image>What is the percentage value of people of all ages that would not get the vaccine?",
+    "original": "97",
+    "corrected": null,
+    "reason": "缺少分组权重，不能由分组百分比推出总体比例。"
+  },
+  "chart_train-162": {
+    "image": "images/a5f978dec8ac8fdedd9f30f6fda2a058d02a9e1966d9655edf01c607d5d1a7ee.png",
+    "question": "<image>What percentage of the world's population had access to improved drinking water sources in 2015?",
+    "original": "92",
+    "corrected": null,
+    "reason": "图中用水需求不能回答安全饮水问题。"
+  },
+  "chart_train-8009": {
+    "image": "images/add299a8b2b6077b4e07010a9d553cc73e4b0e34dc90744efb446eaba01e98ae.png",
+    "question": "<image>In what year did the number of suicides in Colombia drop?",
+    "original": "2019",
+    "corrected": null,
+    "reason": "2013 和 2019 年均有下降。"
+  },
+  "chart_train-10188": {
+    "image": "images/f42917ae609898af6937f4b3d23ac84c0acd6ab2b6e2e42f04a30d28b8f2e548.png",
+    "question": "<image>How much money did the BBC's Children in Need appeal raise?",
+    "original": "41.09",
+    "corrected": null,
+    "reason": "未限定年份，总计口径不明。"
+  },
+  "chart_train-3097": {
+    "image": "images/94f75eec6aacc26fd5b8d60be369f30a0c0410cd66b298d044da442b8c2e88a6.png",
+    "question": "<image>What country had the lowest density of hospital beds worldwide in 2012?",
+    "original": "Mali",
+    "corrected": null,
+    "reason": "伊朗和马里均为 1，标答遗漏并列项。"
+  },
+  "chart_train-11129": {
+    "image": "images/fe7427f8a59c2878998431bdacd6fd6839c9ae9d324174f62a0b8d1df53f5104.png",
+    "question": "<image>How much did the U.S. commercial aircraft fleet decrease in 2019?",
+    "original": "2.3",
+    "corrected": null,
+    "reason": "2019 年有三个系列，未指定系列。"
+  },
+  "chart_train-3823": {
+    "image": "images/9078715ad7e426390f3527a3f206ee17441bcce99cbad17c9b01ba447bc50dfe.png",
+    "question": "<image>What is the Ratio of Norway and Israel in the bar chart?",
+    "original": "1.4747706422018347",
+    "corrected": null,
+    "reason": "题目和标答的比值方向相反。"
+  },
+  "chart_train-4666": {
+    "image": "images/d788e37d321c1f4992936e3084420ef565f333f8d231e649a221d96c8a2d0370.png",
+    "question": "<image>What is the ratio of fraud or theft using computer systems to physical theft of computer equipment?",
+    "original": "4:00",
+    "corrected": null,
+    "reason": "分母为零，标答为时间格式。"
+  },
+  "chart_train-956": {
+    "image": "images/aa8616f07f21acf6586adf3d751c91de3f5903e9b60a00f801883d28ef371647.png",
+    "question": "<image>What was the only brand in the top ten with headquarters outside of the UK?",
+    "original": "Shell",
+    "corrected": null,
+    "reason": "与 chart_val-162 解码后的 RGB 像素完全相同，文件摘要不同。"
   }
 }

@@ -15,6 +15,54 @@ from src.evaluation.validate import validate
 
 
 class Integrity(TestCase):
+    def test_teacher_actions(self):
+        from src.prep.teacher import extract
+        from src.train.demos import candidates
+
+        rect = {"x1": [0], "y1": [10], "x2": [100], "y2": [30]}
+        row = {
+            "solution": "42", "messages": [{"content": "How many for A?"}],
+            "metadata": {
+                "x_values": [], "y_values": ["A"],
+                "figure_bbox": {"y1": 10, "y2": 30},
+                "x_values_bbox": {k: [] for k in rect}, "y_values_bbox": rect,
+            },
+        }
+        code = 'v = focus_on_y_values_with_draw(image_1, ["A"], y_values_bbox)\ndisplay(v)'
+        raw = dict(thoughts=[f"```python\n{code}\n```", "FINAL ANSWER: 42."],
+                   edited_image={"bytes": b"edit"}, focus_areas_bbox=rect)
+        call = extract(row, raw)
+        self.assertEqual(call, {"tool": "box", "ids": ["Y1"]})
+        self.assertEqual(list(candidates(row, None, call)), [
+            ("box", ["Y1"], "teacher"), ("highlight", ["Y1"], "teacher_region"),
+        ])
+        self.assertIsNone(extract({**row, "solution": "43"}, raw))
+        self.assertIsNone(extract(row, {**raw, "edited_image": None}))
+        self.assertIsNone(extract(row, {**raw, "focus_areas_bbox": {**rect, "y1": [9]}}))
+        bad = code.replace('["A"]', '[str("A")]')
+        self.assertIsNone(extract(row, {**raw, "thoughts": [f"```python\n{bad}\n```", "FINAL ANSWER: 42"]}))
+        direct = {**raw, "thoughts": ["ACTION 0: No action needed. FINAL ANSWER: 42"], "edited_image": None}
+        self.assertEqual(extract(row, direct), {"tool": "direct", "ids": []})
+        interval = {**row, "messages": [{"content": "How many from 2010 to 2016?"}]}
+        self.assertFalse(list(candidates(interval, None, call)))
+        shifted = {**row, "metadata": {**row["metadata"], "figure_bbox": {"y1": 40, "y2": 60}}}
+        self.assertFalse(list(candidates(shifted, None, call)))
+        reviewed = {"tool": "direct", "ids": []}
+        self.assertEqual(list(candidates(row, reviewed, call)), [("direct", [], "reviewed")])
+
+    def test_full_padding(self):
+        from src.train.launch import complete_groups
+
+        with TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "grpo.jsonl"
+            lines = [str(i).encode() for i in range(4939)]
+            self.assertEqual(complete_groups(dest, lines, 8), (4944, 5))
+            self.assertEqual(len(lines), 4939)
+            before = dest.read_bytes()
+            self.assertEqual(set(before.splitlines()), set(lines))
+            complete_groups(dest, lines, 8)
+            self.assertEqual(dest.read_bytes(), before)
+
     def test_data_archive(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -31,10 +79,12 @@ class Integrity(TestCase):
             smoke.write_text(test * 32)
             self.assertRaisesRegex(ValueError, "smoke_32", package_data, target, root)
             smoke.write_text(train * 32)
+            (root / "teacher.jsonl").write_text('{"id":"example"}\n')
             package_data(target, root)
             with tarfile.open(target) as tar:
                 self.assertEqual(tar.getnames().count("images/train"), 1)
                 self.assertIn("images/eval", tar.getnames())
+                self.assertIn("teacher.jsonl", tar.getnames())
             (root / "chart_val.jsonl").write_text(train)
             self.assertRaisesRegex(ValueError, "overlap", package_data, target, root)
 

@@ -35,6 +35,12 @@ opts=(--gpu L40S)
 "${cli[@]}" volume put rlmtc-state models/Qwen3-VL-4B-Instruct /models/Qwen3-VL-4B-Instruct
 ```
 
+如果卷中已有相同版本的 5,000 题训练池，教师动作文件缺失或过期，可以仅上传该文件。若已有旧版文件，确认路径后加 `--force` 覆盖。已有完整新版数据或已执行新版 `--task prep` 时跳过。
+
+```bash
+"${cli[@]}" volume put rlmtc-state data/vtool/teacher.jsonl /data/vtool/teacher.jsonl
+```
+
 ## 预检和训练
 
 按顺序逐条提交。先确认 smoke 完成两阶段，再用 pilot 检查显存、耗时和验证集表现。
@@ -133,7 +139,7 @@ run=/vol/outputs/full/实际运行目录/grpo
 "${job[@]}" --task validate --model 4b --run-dir "$run" \
   --split table_val --limit 37 --batch-size 2
 # 换成验证命令输出的实际最佳路径
-adapter="$run/checkpoint-620"
+adapter="$run/checkpoint-615"
 "${job[@]}" --task download --models 8b --workers 8
 for split in chart_val chart_test table_test; do
   "${job[@]}" --task collab --adapter "$adapter" --split "$split" \

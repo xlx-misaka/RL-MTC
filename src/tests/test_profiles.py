@@ -161,7 +161,7 @@ class Profiles(TestCase):
                     PLANNER,
                     Path("outputs"),
                     phase,
-                    32 if stage == "smoke" else 1000,
+                    32 if stage == "smoke" else 2000,
                 )
                 if phase == "grpo":
                     args["model"] = Path("outputs/sft/merged")
@@ -187,7 +187,7 @@ class Profiles(TestCase):
                     self.assertEqual(cli.max_steps, CONFIG["stages"][stage][1])
                 else:
                     self.assertAlmostEqual(cli.learning_rate, 1e-5)
-                    self.assertEqual(meta["steps"], 2 if stage == "smoke" else 63)
+                    self.assertEqual(meta["steps"], 2 if stage == "smoke" else 125)
 
     def test_isolated_full_preserves_question_count(self):
         for micro in (1, 2, 4):
@@ -215,7 +215,7 @@ class Profiles(TestCase):
             args, meta = plan("pilot", "40", PLANNER, Path("out"), phase, overrides=overrides)
             cli = HfArgumentParser(DataClassType(kind)).parse_args(command(phase, args)[2:])
             if phase == "sft":
-                self.assertEqual((cli.per_device_train_batch_size, cli.lora_rank, meta["steps"]), (4, 32, 63))
+                self.assertEqual((cli.per_device_train_batch_size, cli.lora_rank, meta["steps"]), (4, 32, 125))
             else:
                 self.assertEqual((cli.lora_rank, cli.lora_alpha), (64, 128))
                 self.assertEqual((cli.max_steps, cli.generation_batch_size), (100, 16))
@@ -254,10 +254,11 @@ class Profiles(TestCase):
             source = root / "images/a.png"
             source.write_bytes(b"test")
             (root / "pilot_5000.jsonl").write_text(json.dumps(row))
-            for split in ("chart_val", "chart_test", "table_test"):
+            for split in ("chart_val", "chart_test", "table_test", "teacher"):
                 (root / f"{split}.jsonl").touch()
 
             def demos(data, dest, smoke):
+                self.assertTrue((data / "teacher.jsonl").exists())
                 image = data / "images/a.png"
                 self.assertNotEqual(image, source)
                 self.assertEqual(image.read_bytes(), source.read_bytes())

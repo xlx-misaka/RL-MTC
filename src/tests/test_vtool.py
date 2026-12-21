@@ -281,7 +281,7 @@ def test_launch_4b():
                 phase,
             )
             assert args["lora_rank"] == 32
-            assert meta["steps"] == (63 if phase == "sft" else 620)
+            assert meta["steps"] == (125 if phase == "sft" else 615)
 
 
 def test_resolve_base_and_sft():

@@ -5,7 +5,7 @@ import tarfile
 from pathlib import Path
 
 EVAL_SETS = ("chart_test", "chart_val", "table_test")
-SPLITS = (*EVAL_SETS, "pilot_5000", "smoke_32")
+SPLITS = (*EVAL_SETS, "pilot_5000", "smoke_32", "teacher")
 
 
 def package_data(target: Path, folder: Path = Path("data/vtool")) -> None:
@@ -28,6 +28,7 @@ def package_data(target: Path, folder: Path = Path("data/vtool")) -> None:
     evaluation = set().union(*(images(rows(split)) for split in EVAL_SETS))
     if training & evaluation:
         raise ValueError("Training and evaluation images overlap")
+    rows("teacher")
     paths = sorted(training | evaluation)
     for name in paths:
         path = folder / name

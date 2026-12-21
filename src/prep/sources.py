@@ -11,6 +11,8 @@ RUNTIME_FILES = {
     "src/evaluation/validate.py",
     "src/modal_app.py",
     "src/prep/build.py",
+    "src/prep/teacher.py",
+    "src/train/visual_review.jsonl",
     "src/prep/fetch.py",
     "src/prep/kit.py",
     "src/prep/package.py",
