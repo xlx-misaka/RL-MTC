@@ -6,37 +6,20 @@
 模型可以直接回答，也可以先框选、高亮或遮挡区域，再看图回答。
 只训练 4B 的语言层 LoRA。可选的 [8B 读数器][model] 仅用于协同评测。
 
-目前只完成了本地流程验证，尚无正式 GPU 训练结果或真实仓单准确率数据。
+已完成 Modal GPU [pilot 试训](docs/training.md#modal-试训基线与对照)。新版批量仍需实卡验证，尚无真实仓单准确率数据。
 
 ## 快速训练
 
-在项目根目录使用 Bash 和 uv。自租 GPU 需要 Linux x86_64、curl、支持原生 BF16 的
-40 GB 或 48 GB 单卡及兼容 CUDA 12.8 版 PyTorch 的驱动。建议预留 100 GB 磁盘。
-使用云端时直接按 [Modal 指南](docs/modal.md) 操作，GPU 任务会产生费用。
-
-首次运行先准备数据和 4B 权重。已解压 [AutoDL 套件](docs/training.md#autodl-套件)
-可跳过前两条命令，已有完整权重可跳过下载。
-
-```bash
-uv run --locked python src/prep/fetch.py
-uv run --locked python src/prep/build.py
-uv run --locked --extra gpu python src/weights/download_4b.py
-```
-
-先试跑，确认 SFT 和 GRPO 两阶段都打印 `[SAVE ]` 和 `[DONE ]`。
+- **Modal**　按 [云端指南](docs/modal.md) 先跑 smoke，再跑 pilot。GPU 任务会计费。
+- **自租单卡**　按 [训练指南](docs/training.md) 准备 Linux、数据和 4B 权重，在项目根目录运行以下命令。
 
 ```bash
 uv run --locked --extra gpu bash src/train/run.sh smoke
+uv run --locked --extra gpu bash src/train/run.sh pilot
 ```
 
-正式训练从基座独立启动。建议先[抽查示范并测量显存](docs/training.md#检查示范)。
-
-```bash
-uv run --locked --extra gpu bash src/train/run.sh full
-```
-
-记录 GRPO 的 `[READY]` 目录，用它[选择检查点并评测](docs/evaluation.md)。
-中断时按[续训步骤](docs/training.md#启动与续训)恢复。
+确认两阶段均完成保存，再用 [验证集](docs/evaluation.md) 选择检查点。看结果时从
+[运行目录](docs/training.md#启动与续训) 下的 `grpo/summary.json` 开始。
 
 ## 文档与源码
 
@@ -51,7 +34,7 @@ uv run --locked --extra gpu bash src/train/run.sh full
 | 本地预检 | [CPU 检查](docs/training.md#本地-cpu-检查) | [测试](src/tests/) |
 
 源码和测试统一放在 `src/`。数据、权重、实验输出和部署包依次位于 `data/`、`models/`、
-`outputs/` 和 `dist/`。演示材料见 源码仓库中的 `docs/assets/`（部署包不含演示附件）。
+`outputs/` 和 `dist/`。演示材料见源码仓库中的 `docs/assets/`（部署包不含演示附件）。
 
 ## 数据与参考项目
 
