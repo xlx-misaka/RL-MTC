@@ -98,6 +98,15 @@ def submission_runs(base, job):
             yield path.parent
 
 
+def verify_resume_files(folder):
+    try:
+        recorded = json.loads((folder / "complete.json").read_bytes())
+        if recorded != checkpoint_sizes(folder):
+            raise ValueError("Checkpoint size mismatch")
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Incomplete training checkpoint {folder}: {exc}") from exc
+
+
 def latest_saved(base, job):
     """Select by phase and step across attempts of this submission only."""
     if len(job) != 32 or any(c not in "0123456789abcdef" for c in job):
@@ -111,9 +120,7 @@ def latest_saved(base, job):
                     candidates.append((phase == "grpo", int(step), folder))
     for _, step, folder in sorted(candidates, reverse=True):
         try:
-            recorded = json.loads((folder / "complete.json").read_bytes())
-            if recorded != checkpoint_sizes(folder):
-                raise ValueError("Checkpoint size mismatch")
+            verify_resume_files(folder)
             state = json.loads((folder / "trainer_state.json").read_bytes())
             profile = json.loads((folder.parent / "profile.json").read_bytes())
             if (

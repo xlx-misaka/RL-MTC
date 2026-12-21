@@ -6,7 +6,7 @@
 ## 选择检查点
 
 将 `RUN` 换成训练日志中 GRPO 的 `[READY]` 目录。默认评测 pilot 所有已保存的检查点，
-full 评测 100 的倍数及末步。可用 `--interval` 指定间隔。用 `chart_val` 前 64 题初筛。正式选点用全部 813 题。
+full 评测 100 的倍数及末步。可用 `--interval` 指定间隔。按题型比例固定抽取 `chart_val` 的 128 题初筛，含 51 道横向和 77 道纵向题。正式选点用全部 813 题。
 
 ```bash
 RUN=outputs/full/实际运行目录/grpo
@@ -14,8 +14,13 @@ uv run --locked --extra gpu python -m src.evaluation.validate --run "$RUN"
 uv run --locked --extra gpu python -m src.evaluation.validate --run "$RUN" --limit 0
 ```
 
-以完整验证的 `[BEST ]` 路径为准，准确率相同取较早一步。`summary.json` 的 `scores` 同时记录每个检查点的 `accuracy` 和 `tool_rate`，校验基座时仅比对权重 SHA-256（与 `single.py` / `launch.py` 一致）。
-两次结果分别保存在 `$RUN/validation/chart_val-64/` 和 `$RUN/validation/chart_val-all/`。
+验证 GRPO 时会在相同分辨率下加入基座和对应 SFT。请保留 SFT 检查点。
+准确率相同依次优先基座、SFT、较早的 GRPO。若基座最佳，推理时省略 `--adapter`。
+`summary.json` 包含分来源准确率、调用率、编辑后的准确率及各 GRPO 相对 SFT 的得失题数、
+按图片配对的准确率差和 95% 自助法区间。区间未校正多次选点。若 GRPO 分数最高但区间下界不大于零，
+`best` 仍记录最高分，`recommended` 保守保留基座与 SFT 中更好的模型。
+另加 `--split table_val --limit 0` 可以检查 37 题表格留出集，单独报告，不使用测试集选点。`summary.json` 的 `scores` 同时记录每个检查点的 `accuracy` 和 `tool_rate`，校验基座时仅比对权重 SHA-256（与 `single.py` / `launch.py` 一致）。
+两次结果分别保存在 `$RUN/validation/chart_val-128/` 和 `$RUN/validation/chart_val-all/`。
 检查各自的 `summary.json`，避免把初筛结果当成正式结果。
 本地脚本用 `--limit 0` 表示全部题目，Modal 的 validate 任务需显式传 `--limit 813`。
 
@@ -27,7 +32,7 @@ uv run --locked --extra gpu python -m src.evaluation.validate --run "$RUN" --lim
 
 ```bash
 SFT=outputs/full/实际运行目录/sft/checkpoint-63
-FINAL=outputs/full/实际运行目录/grpo/checkpoint-625
+FINAL=outputs/full/实际运行目录/grpo/checkpoint-620
 export IMAGE_MAX_TOKEN_NUM=896
 for split in chart_test table_test; do
   out=outputs/eval/$split
@@ -76,7 +81,7 @@ uv run --locked --extra gpu python -m src.tests.check_weights \
 省略 `--adapter` 可在训练前只跑前两组。首次指定新输出目录。
 
 ```bash
-ADAPTER=/实际路径/4B实验/grpo/checkpoint-625
+ADAPTER=/实际路径/4B实验/grpo/checkpoint-620
 uv run --locked --extra gpu python -m src.evaluation.collab \
   --adapter "$ADAPTER" --split chart_val --limit 64 --image-tokens 896 \
   --batch-size 4 --system "" --out outputs/collab/val64

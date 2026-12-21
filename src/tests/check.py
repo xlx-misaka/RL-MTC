@@ -19,7 +19,12 @@ def check_demos(data):
         row["id"]: row
         for row in reviewed_rows(data / "pilot_5000.jsonl")
     }
-    assert len(pool) == 4997
+    assert len(pool) == 4960
+    from src.train.vtool import table_validation
+    held = table_validation(data)
+    assert len(held) == 37
+    assert not {r["images"][0] for r in held} & {r["images"][0] for r in pool.values()}
+    assert action(pool["table_train-332"])[0] != "keep"
     assert pool["chart_train-11103"]["solution"] == "3836"
     assert pool["chart_train-5944"]["solution"] == "2018"
     assert not pool.keys() & {"chart_train-2894", "chart_train-9462", "chart_train-11985"}

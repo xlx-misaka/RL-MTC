@@ -26,6 +26,7 @@ from src.train.checkpoint import (
     record_settings,
     sft_weights,
     validate_resume,
+    verify_resume_files,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -341,7 +342,30 @@ def prepare_data(data, prepared, split, smoke, imported_examples=None):
         return examples
 
 
-def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_from_sft=None):
+def filter_grpo(prepared, data, manifest, expected_digest, multiple):
+    """Exclude every question on a demonstrated image, then fill at most one partial step."""
+    if fingerprint(manifest) != expected_digest:
+        raise ValueError("SFT manifest differs from the recorded demonstrations")
+    excluded = {str((data / json.loads(line)["image"]).resolve())
+                for line in manifest.read_bytes().splitlines()}
+    if not excluded:
+        raise ValueError("Missing SFT demonstration images")
+    path = prepared / "grpo.jsonl"
+    lines = [line for line in path.read_bytes().splitlines()
+             if json.loads(line)["images"][0] not in excluded]
+    if len(lines) < multiple:
+        raise ValueError("Insufficient GRPO questions after SFT image exclusion")
+    padding = -len(lines) % multiple
+    if padding:
+        import random
+        lines.extend(random.Random(42).sample(lines, padding))
+    path.write_bytes(b"\n".join(lines) + b"\n")
+    print(f"[DATA ] isolated GRPO | unique={len(lines)-padding} | padding={padding}")
+    return len(lines), padding
+
+
+def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_from_sft=None,
+             isolate_sft=False, resample=False):
     if resume and init_from_sft:
         raise ValueError("Choose --resume or --init-from-sft")
     check_model(model, preview)
@@ -367,6 +391,11 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
             raise ValueError(
                 "GRPO already completed. Use src.evaluation.validate to evaluate the run."
             )
+        if state["max_steps"] != profile["steps"] or resume.parent.name != phase:
+            raise ValueError("Inconsistent trainer state")
+        verify_resume_files(resume)
+        isolate_sft = isolate_sft or profile.get("isolate_sft", False)
+        resample = resample or profile.get("resample", False)
         if preview:
             examples = profile["sft_examples"]
             # Command previews can check settings without reading the training data.
@@ -388,12 +417,16 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
         import_identity = adapter_identity(init_from_sft, imported["steps"])
         if preview:
             identity["base_model"] = imported["base_model"]
+    if isolate_sft and stage == "smoke":
+        raise ValueError("SFT isolation requires pilot or full")
+    identity.update(isolate_sft=isolate_sft, resample=resample)
     if not preview:
         base_id = model_identity(model)
         if imported and imported["base_model"]["sha256"] != base_id["sha256"]:
             raise ValueError("Imported SFT base model differs from training model")
         examples = prepare_data(data, prepared, split, stage == "smoke", examples if imported else None)
         identity = {
+            **identity,
             "base_model": base_id,
             "data_sha256": fingerprint(data / f"{split}.jsonl"),
             "review_sha256": fingerprint(ROOT / "src/train/review.json"),
@@ -402,8 +435,32 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
             "demo_sha256": imported["demo_sha256"] if imported else fingerprint(prepared / "manifest.jsonl"),
             "pool_sha256": fingerprint(data / "pilot_5000.jsonl"),
         }
+        if stage != "smoke":
+            from src.train.vtool import table_holdout_hash
+            holdout = table_holdout_hash(data)
+            if not imported or imported.get("table_val_sha256") == holdout:
+                identity["table_val_sha256"] = holdout
+        if isolate_sft:
+            source = init_from_sft.parent.parent / "prepared" if imported else prepared
+            groups = CONFIG["grpo"]["gradient_accumulation_steps"] // CONFIG["grpo"]["num_generations"]
+            size, padding = filter_grpo(
+                prepared, data, source / "manifest.jsonl", identity["demo_sha256"],
+                groups if stage == "full" else 1,
+            )
+            identity.update(isolated_size=size, padding=padding)
+    elif isolate_sft:
+        if resume:
+            identity.update(isolated_size=profile["isolated_size"], padding=profile["padding"])
+        elif stage == "full":
+            print("[PLAN ] Isolated full step count is recalculated after preparing SFT images")
     sft, sm = plan(stage, tier, model, run, "sft", examples)
     grpo, gm = plan(stage, tier, model, run, "grpo", examples)
+    if resample:
+        grpo.update(dynamic_sample="true", max_resample_times=1)
+    if stage == "full" and "isolated_size" in identity:
+        steps = identity["isolated_size"] * grpo["num_generations"] // grpo["gradient_accumulation_steps"]
+        grpo["max_steps"] = gm["steps"] = steps
+    record_settings(grpo, gm)
     sm.update(identity)
     gm.update(identity, sft_training=imported["training"] if imported else sm["training"])
     parent = sft["output_dir"] / f"checkpoint-{sm['steps']}"
@@ -482,6 +539,8 @@ def main():
     parser.add_argument(
         "--resume", type=_optional_path, default=os.getenv("RESUME") or None
     )
+    parser.add_argument("--isolate-sft", action="store_true")
+    parser.add_argument("--resample", action="store_true")
     cli = parser.parse_args()
     if cli.resume and cli.init_from_sft:
         parser.error("Choose --resume or --init-from-sft")
@@ -521,6 +580,7 @@ def main():
             Path(os.getenv("DATA", "data/vtool")).resolve(),
             cli.resume.resolve() if cli.resume else None,
             cli.dry_run,
+            isolate_sft=cli.isolate_sft, resample=cli.resample,
             init_from_sft=cli.init_from_sft.resolve() if cli.init_from_sft else None,
         )
     except (OSError, ValueError, KeyError) as exc:

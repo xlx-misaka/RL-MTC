@@ -26,7 +26,10 @@ table_train/test 共 709/304 题。新构建的表格元数据以列表 `[label,
 没有做视觉近重复检测。该抽样分数不等同论文复现实验。
 
 准备训练输入时，SFT 和 GRPO 共用 [人工复核清单](../src/train/review.json)。
-按题目 ID、图片、题干和原答案精确核对，修正 2 题，排除 3 题，当前 pilot/full 可用 4,997 题。
+按题目 ID、图片、题干和原答案精确核对，修正 2 题，排除 3 题，复核后剩余 4,997 题。
+从中固定留出 [37 道表格题](../src/train/table_val.json)，包括 27 道 VWTQ 和 10 道 VTabFact。
+只选 smoke 之外、每张图片在池中只出现一次的题，按 `sha256("42:" + id)` 升序分来源取样。
+SFT 与 GRPO 都排除这些图片，默认训练池剩余 4,960 题。旧 SFT 可能已见过这些题。
 命中记录写入 `prepared/*.review.json`。原始 JSONL、验证集和测试集保持不变。
 
 每题 images 为相对路径列表，messages 是图片占位符和原题，solution 为原答案字符串，metadata 为工具环境使用的框，

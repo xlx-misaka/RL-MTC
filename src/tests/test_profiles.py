@@ -136,6 +136,11 @@ class Profiles(TestCase):
                     cli.gradient_accumulation_steps, 16 if phase == "sft" else (32 if stage == "smoke" else 64)
                 )
                 if phase == "grpo":
+                    dynamic = parser.parse_args(command(phase, {
+                        **args, "dynamic_sample": "true", "max_resample_times": 1,
+                    })[2:])
+                    self.assertTrue(dynamic.dynamic_sample)
+                    self.assertEqual(dynamic.max_resample_times, 1)
                     self.assertEqual(cli.num_generations, 8)
                     self.assertEqual(cli.generation_batch_size, 8)
                     self.assertAlmostEqual(cli.beta, 0.005)
@@ -204,6 +209,20 @@ class Profiles(TestCase):
         with self.assertRaisesRegex(ValueError, "inference-only"):
             plan("full", "48", "models/Qwen3-VL-8B-Instruct", Path("out"), "sft")
 
+    def test_isolate_images(self):
+        from src.train.checkpoint import fingerprint
+        from src.train.launch import filter_grpo
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            manifest = data / "manifest.jsonl"
+            manifest.write_text('{"image":"a.png"}')
+            path = data / "grpo.jsonl"
+            rows = [{"images": [str(data / (name + ".png"))]} for name in "aabcdefghij"]
+            path.write_text("\n".join(map(json.dumps, rows)))
+            self.assertEqual(filter_grpo(data, data, manifest, fingerprint(manifest), 8), (16, 7))
+            self.assertNotIn("a.png", path.read_text())
+            self.assertEqual(len(set(path.read_text().splitlines())), 9)
+
     def test_handoff(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -237,6 +256,11 @@ class Profiles(TestCase):
                     )
                 )
 
+                for name in RESUME_FILES:
+                    if not (path / name).exists():
+                        (path / name).write_bytes(b"test")
+                mark_saved(path)
+
             with (
                 patch("src.train.demos.build", demos),
                 patch("src.train.vtool.convert"),
@@ -269,6 +293,15 @@ class Profiles(TestCase):
                 (mid / "trainer_state.json").write_text(
                     '{"global_step":1,"max_steps":2}'
                 )
+                with self.assertRaisesRegex(ValueError, "Incomplete training checkpoint"):
+                    pipeline("smoke", "48", model, root / "bad", root, mid)
+                def complete(folder):
+                    for name in RESUME_FILES:
+                        if name != "trainer_state.json":
+                            (folder / name).write_bytes(b"test")
+                    mark_saved(folder)
+                complete(ckpt)
+                complete(mid)
                 calls.clear()
                 pipeline("smoke", "48", model, root / "partial", root, mid)
                 self.assertEqual([phase for phase, _ in calls], ["sft", "grpo"])
@@ -299,6 +332,7 @@ class Profiles(TestCase):
                 new_mid = root / "new/grpo/checkpoint-2"
                 new_mid.mkdir()
                 (new_mid / "trainer_state.json").write_text('{"global_step":2,"max_steps":4}')
+                complete(new_mid)
                 pipeline("smoke", "48", model, root / "again", root, new_mid)
                 self.assertEqual(calls[-1][1]["resume_from_checkpoint"], new_mid)
                 (parent / "adapter_model.safetensors").write_bytes(b"changed")

@@ -301,6 +301,8 @@ def train_job(
     image_tokens: int = 0,
     resume: str = "",
     init_from_sft: str = "",
+    isolate_sft: bool = False,
+    resample: bool = False,
     swanlab_mode: str = "offline",
     swanlab_project: str = "RL-MTC",
     swanlab_name: str = "",
@@ -330,6 +332,10 @@ def train_job(
     if resume:
         env["RESUME"] = resume
     cmd = build_train_cmd(stage, model, memory=memory)
+    if isolate_sft:
+        cmd.append("--isolate-sft")
+    if resample:
+        cmd.append("--resample")
     with tempfile.TemporaryDirectory() as tmp:
         env["RLMTC_COMMIT_FILE"] = str(Path(tmp) / "commit")
         _run_checked(cmd, env=env, commit_interval=120)
@@ -368,6 +374,7 @@ def eval_job(
                 "src.evaluation.validate",
                 "--run",
                 validation_run,
+                "--split", split,
                 "--model",
                 resolve_model_dir(model),
                 "--limit",
@@ -432,6 +439,8 @@ def main(
     max_new_tokens: int = 512,
     resume: str = "",
     init_from_sft: str = "",
+    isolate_sft: bool = False,
+    resample: bool = False,
     resume_eval: bool = False,
     text_ablation: bool = False,
     out: str = "",
@@ -451,6 +460,8 @@ def main(
     elif task == "preflight":
         _with_runtime(preflight_job, gpu=gpu, hf_secret=hf_secret).remote(model=model)
     elif task == "train":
+        if isolate_sft and stage == "smoke":
+            raise ValueError("SFT isolation requires pilot or full")
         if resume and init_from_sft:
             raise ValueError("Choose --resume or --init-from-sft")
         check_planner_path(resolve_model_dir(model))
@@ -472,6 +483,8 @@ def main(
             image_tokens=image_tokens,
             resume=resume,
             init_from_sft=init_from_sft,
+            isolate_sft=isolate_sft,
+            resample=resample,
             swanlab_mode=swanlab_mode,
             swanlab_project=swanlab_project,
             swanlab_name=swanlab_name,
@@ -482,7 +495,8 @@ def main(
         _with_runtime(eval_job, gpu=gpu, hf_secret=hf_secret).remote(
             validation_run=run_dir,
             model=model,
-            limit=limit or 64,
+            limit=limit or 128,
+            split=split,
             interval=interval,
             batch_size=batch_size,
         )

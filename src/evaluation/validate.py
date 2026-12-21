@@ -1,4 +1,4 @@
-"""Score saved adapters on a fixed validation prefix, with no training GPU overhead."""
+"""Score saved adapters on fixed validation samples, with no training GPU overhead."""
 
 import argparse
 import json
@@ -7,7 +7,14 @@ import sys
 from pathlib import Path
 
 from src.weights import PLANNER
-from src.train.checkpoint import model_identity
+from src.evaluation.compare import compare
+from src.evaluation.state import evaluation_rows
+from src.train.checkpoint import model_identity, sft_weights
+from src.train.vtool import table_holdout_hash
+
+
+def accuracy(part):
+    return sum(r["correct"] for r in part) / len(part) if part else None
 
 
 def checkpoints(run, interval):
@@ -26,7 +33,7 @@ def checkpoints(run, interval):
             yield int(step), path
 
 
-def validate(run, model, data, interval=0, limit=64, batch_size=1):
+def validate(run, model, data, interval=0, limit=128, batch_size=1, split="chart_val"):
     run, model, data = Path(run), Path(model), Path(data)
     profile = json.loads((run / "profile.json").read_text(encoding="utf-8"))
     if interval == 0:
@@ -46,63 +53,76 @@ def validate(run, model, data, interval=0, limit=64, batch_size=1):
                 raise ValueError("Base model differs from training")
         elif actual_base != saved_base:
             raise ValueError("Base model differs from training")
-    output = run / "validation" / f"chart_val-{limit or 'all'}"
+    if split not in ("chart_val", "table_val"):
+        raise ValueError("Only validation splits are allowed for selection")
+    if split == "table_val":
+        if not profile.get("table_val_sha256") or profile["table_val_sha256"] != table_holdout_hash(data):
+            raise ValueError("Cannot verify table holdout for this training run")
+    records, _ = evaluation_rows(data, split, limit)
+    ids = [r["id"] for r in records]
+    output = run / "validation" / f"{split}-{limit or 'all'}"
     output.mkdir(parents=True, exist_ok=True)
+    candidates = []
+    if profile.get("phase") == "grpo":
+        sft = Path(profile["sft_checkpoint"])
+        local = run.parent / "sft" / sft.name
+        if not sft.exists():
+            sft = local
+        if not (sft / "adapter_model.safetensors").is_file():
+            raise ValueError(f"Missing SFT baseline: {sft}")
+        if profile.get("sft_identity") and sft_weights(sft) != profile["sft_identity"]:
+            raise ValueError("SFT baseline differs from GRPO parent")
+        candidates.extend([("base", None, None), ("sft", None, sft)])
+    candidates.extend((profile.get("phase", "grpo"), step, path) for step, path in available)
     scores = []
-    source = (data / "chart_val.jsonl").read_bytes()
-    ids = [json.loads(line)["id"] for line in source.splitlines()[: limit or None]]
-    if not ids or len(set(ids)) != len(ids):
-        raise ValueError("Invalid chart_val IDs")
-    for step, adapter in available:
-        path = output / f"{step}.jsonl"
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "src.evaluation.single",
-                "--split",
-                "chart_val",
-                "--model",
-                str(model),
-                "--adapter",
-                str(adapter),
-                "--data",
-                str(data),
-                "--limit",
-                str(limit),
-                "--batch-size",
-                str(batch_size),
-                "--image-tokens",
-                str(profile["image_tokens"]),
-                "--resume",
-                "--out",
-                str(path),
-            ],
-            check=True,
-        )
-        rows = [
-            json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
-        ]
-        if [r["id"] for r in rows] != ids or any(
-            r["correct"] not in (0, 1) for r in rows
-        ):
+    baseline = None
+    for phase, step, adapter in candidates:
+        path = output / f"{step if step is not None else phase}.jsonl"
+        subprocess.run([
+            sys.executable, "-m", "src.evaluation.single",
+            "--split", split, "--model", str(model),
+            *(["--adapter", str(adapter)] if adapter else []),
+            "--data", str(data), "--limit", str(limit),
+            "--batch-size", str(batch_size), "--image-tokens", str(profile["image_tokens"]),
+            "--resume", "--out", str(path),
+        ], check=True)
+        rows = list(map(json.loads, path.read_bytes().splitlines()))
+        if [r["id"] for r in rows] != ids or any(r["correct"] not in (0, 1) for r in rows):
             raise ValueError(f"Incomplete or invalid validation: {path}")
-        scores.append(
-            {
-                "step": step,
-                "adapter": adapter.name,
-                "accuracy": sum(r["correct"] for r in rows) / len(rows),
-                "tool_rate": sum(bool(r.get("tool")) for r in rows) / len(rows),
-            }
-        )
+        edited = [r for r in rows if r.get("tool")]
+        score = {
+            "phase": phase, "step": step, "adapter": adapter.name if adapter else None,
+            "path": str(adapter or model), "accuracy": accuracy(rows),
+            "tool_rate": len(edited) / len(rows), "edited_accuracy": accuracy(edited),
+            "by_source": {
+                key: accuracy([r for r in rows if r.get("source") == key])
+                for key in sorted({r["source"] for r in rows if "source" in r})
+            },
+        }
+        if phase == "sft" and step is None:
+            baseline = rows
+        if baseline is not None and phase == "grpo":
+            score["vs_sft"] = compare(output / "sft.jsonl", path)
+            pairs = [(a["correct"], b["correct"]) for a, b in zip(baseline, rows, strict=True)]
+            score["vs_sft"].update(gained=pairs.count((0, 1)), lost=pairs.count((1, 0)))
+        scores.append(score)
     best = max(scores, key=lambda row: row["accuracy"])
-    report = {"split": "chart_val", "n": len(ids), "scores": scores, "best": best}
+    # Keep the raw winner visible even when a small gain is uncertain.
+    recommended = best
+    if "vs_sft" in best and best["vs_sft"]["ci95_pp"][0] <= 0:
+        recommended = max((s for s in scores if s["step"] is None), key=lambda s: s["accuracy"])
+    report = {
+        "split": split, "n": len(ids), "scores": scores, "best": best,
+        "recommended": recommended,
+    }
     temp = output / "summary.tmp"
     temp.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     temp.replace(output / "summary.json")
     print(
-        f"[BEST ] {run / best['adapter']} | chart_val={best['accuracy']:.2%} | tool_rate={best['tool_rate']:.2%} | n={len(ids)}"
+        f"[BEST ] {best['path']} | {split}={best['accuracy']:.2%} | tool_rate={best['tool_rate']:.2%} | n={len(ids)}"
     )
+    if recommended is not best:
+        print(f"[KEEP ] GRPO gain over SFT is uncertain. Retain {recommended['path']}.")
     return report
 
 
@@ -112,6 +132,7 @@ if __name__ == "__main__":
     cli.add_argument("--model", type=Path, default=Path(PLANNER))
     cli.add_argument("--data", type=Path, default=Path("data/vtool"))
     cli.add_argument("--interval", type=int, default=0, help="0 selects all pilot saves or every 100 steps for full")
-    cli.add_argument("--limit", type=int, default=64)
+    cli.add_argument("--limit", type=int, default=128)
+    cli.add_argument("--split", choices=("chart_val", "table_val"), default="chart_val")
     cli.add_argument("--batch-size", type=int, default=1)
     validate(**vars(cli.parse_args()))

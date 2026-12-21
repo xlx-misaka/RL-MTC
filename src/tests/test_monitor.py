@@ -42,6 +42,36 @@ class TrackingFailures(TestCase):
                 self.assertEqual(Path(saved["swanlab_dir"]), history.parent)
             return summary
 
+    def test_bounded_resampling(self):
+        from swift.rlhf_trainers.grpo_trainer import GRPOTrainer
+        for first, retry, expected, generated in (
+            (["1", "0"], [], ["1", "0"], 1),
+            (["1", "1"], ["1", "0"], ["1", "0"], 2),
+            (["1", "1"], ["0", "0"], ["1", "1"], 2),
+        ):
+            scorer = ReFocusReward()
+            trainer = SimpleNamespace(
+                accelerator=SimpleNamespace(num_processes=1, is_main_process=True),
+                args=SimpleNamespace(generation_batch_size=2, report_to=[]),
+                num_generations=2, max_resample_times=1, reward_funcs=[scorer], dynamic_sample=True,
+                model=SimpleNamespace(training=True), dynamic_resample_iterator=iter([retry]),
+                _rollout_samples=lambda x: x,
+                _compute_rewards_per_func=lambda x: scorer(x, ["1", "1"]),
+            )
+            scorer.install_resampling(trainer)
+            self.assertEqual(GRPOTrainer._score_completions(trainer, first), expected)
+            self.assertEqual(trainer._rewards_per_func, list(map(float, expected)))
+            metrics = scorer.pop_tool_metrics(None)
+            self.assertEqual(metrics["group/generated_count"], generated)
+            self.assertEqual(metrics["group/count"], 1)
+
+    def test_format_is_separate_from_reward(self):
+        scorer = ReFocusReward()
+        scores = scorer(['{"tool":"box","ids":["X1"]} <answer>1</answer>',
+                         "1", "<answer>1</answer>"], ["1"] * 3)
+        self.assertEqual(scores, [1, 1, 1])
+        self.assertAlmostEqual(scorer.pop_tool_metrics(None)["tool/format_rate"], 1/3)
+
     def test_group_logging(self):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {"SWANLAB_MODE": "disabled"}):
             scorer = ReFocusReward()

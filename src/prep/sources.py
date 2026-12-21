@@ -35,6 +35,7 @@ RUNTIME_FILES = {
     "src/train/monitor.py",
     "src/train/profiles.json",
     "src/train/review.json",
+    "src/train/table_val.json",
     "src/train/refocus_plugin.py",
     "src/train/run.sh",
     "src/train/vtool.py",

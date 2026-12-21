@@ -74,8 +74,12 @@ def action(row):
     dense = sum(k[0] == ids[0][0] for k in boxes)
     if len(ids) > 1:
         return "highlight", ids
+    # A matched name/date can be the anchor rather than the answer. Keep all
+    # neighbours visible, since table order and chronological order can differ.
+    if re.search(r"\b(next|previous|after|before|following|preceding|earlier|later|successor|predecessor)\b", q):
+        return "direct", []
     if dense >= 12 and not re.search(
-        r"\b(compare|difference|between|than|change|increase|decrease|ratio|more|less)\b",
+        r"\b(compare|difference|between|than|change|increase|decrease|ratio|more|less|higher|lower|fewer|greater|first|last|rank|median|range|trend|growth|across|among|since|until|both|each|except|other|together)\b",
         q,
     ):
         return "keep", ids

@@ -88,6 +88,50 @@ class Integrity(TestCase):
             self.assertRaises(ValueError, download, Path(tmp), "new")
             self.assertEqual(fetch.call_count, 2)
 
+    def test_stratified_selection(self):
+        from src.evaluation.state import evaluation_rows
+        from collections import Counter
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            rows = [{"id": str(i), "source": "h" if i < 323 else "v"} for i in range(813)]
+            (data / "chart_val.jsonl").write_text("\n".join(map(json.dumps, rows)))
+            sample, _ = evaluation_rows(data, "chart_val", 128)
+            self.assertEqual(Counter(r["source"] for r in sample), {"h": 51, "v": 77})
+            self.assertEqual(sample, evaluation_rows(data, "chart_val", 128)[0])
+            self.assertEqual(rows, evaluation_rows(data, "chart_val", 0)[0])
+
+    def test_protect_sft_baseline(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = root / "grpo"
+            sft = root / "sft/checkpoint-63"
+            sft.mkdir(parents=True)
+            (sft / "adapter_model.safetensors").write_bytes(b"sft")
+            step = run / "checkpoint-10"
+            step.mkdir(parents=True)
+            (step / "trainer_state.json").write_text('{"global_step":10,"max_steps":50}')
+            (step / "adapter_config.json").write_text("{}")
+            (step / "adapter_model.safetensors").write_bytes(b"grpo")
+            (run / "profile.json").write_text(json.dumps(dict(
+                stage="pilot", phase="grpo", sft_checkpoint=str(sft), image_tokens=768)))
+            (root / "chart_val.jsonl").write_text('{"id":"a"}\n{"id":"b"}')
+            winner = "sft"
+            def generate(cmd, check):
+                path = Path(cmd[cmd.index("--out") + 1])
+                rows = [dict(id=i, image=i, solution="x", source="chart", tool=None,
+                             correct=int(path.stem == winner or (i == "a" and path.stem != "base")))
+                        for i in "ab"]
+                path.write_text("\n".join(map(json.dumps, rows)))
+            with patch("src.evaluation.validate.subprocess.run", side_effect=generate):
+                report = validate(run, root, root)
+                self.assertEqual(report["best"]["phase"], "sft")
+                self.assertEqual(report["scores"][-1]["vs_sft"]["lost"], 1)
+                winner = "10"
+                report = validate(run, root, root)
+                self.assertEqual(report["best"]["phase"], "grpo")
+                self.assertEqual(report["recommended"]["phase"], "sft")
+                self.assertRaisesRegex(ValueError, "holdout", validate, run, root, root, split="table_val")
+
     def test_validate(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

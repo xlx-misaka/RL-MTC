@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import re
 import sys
 from collections import defaultdict
 from statistics import mean
@@ -104,10 +105,51 @@ class ReFocusTurn(MultiTurnScheduler):
         }
 
 
+def compliant(response, action, first_turn):
+    """Track the output contract separately from answer correctness."""
+    if action == "invalid" or not re.fullmatch(
+        r".*<answer>[^<>]+</answer>", response.strip(), re.DOTALL
+    ) or response.count("<answer>") != 1 or classify_action(response) == "invalid":
+        return False
+    if action == "direct":
+        return True
+    try:
+        call = json.loads(first_turn)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(call, dict) and call.get("tool") == action and set(call) == {"tool", "ids"}
+
+
 class ReFocusReward(ORM):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.groups = []
+
+    def install_resampling(self, trainer):
+        # Swift 4.6.2 tests the variance *before* generating each retry, so its
+        # final retry is never evaluated. Here one batch is exactly one group.
+        if (trainer.accelerator.num_processes != 1 or trainer.max_resample_times != 1
+                or trainer.args.generation_batch_size != trainer.num_generations
+                or len(trainer.reward_funcs) != 1):
+            raise ValueError("Bounded resampling requires one GPU, group, reward and retry")
+
+        def retry_once(samples, rewards_per_func):
+            original = self.groups[-1]
+            if len(original) != trainer.num_generations:
+                raise ValueError("Incomplete prompt group in dynamic sampling")
+            if len({s["reward"] for s in original}) > 1:
+                return samples, rewards_per_func
+            retry = trainer._rollout_samples(next(trainer.dynamic_resample_iterator))
+            scores = trainer._compute_rewards_per_func(retry)
+            replacement = self.groups[-1]
+            if replacement is original or len(replacement) != trainer.num_generations:
+                raise ValueError("Missing or incomplete retry group")
+            use_retry = len({s["reward"] for s in replacement}) > 1
+            for item in original if use_retry else replacement:
+                item["selected"] = False
+            return (retry, scores) if use_retry else (samples, rewards_per_func)
+
+        trainer._dynamic_sampling = retry_once
 
     def pop_trajectories(self):
         groups, self.groups = self.groups, []
@@ -116,7 +158,12 @@ class ReFocusReward(ORM):
     def pop_tool_metrics(self, accelerator):
         # The launcher enforces single-GPU generation with whole prompt groups.
         groups = self.pop_trajectories()
-        return group_metrics(groups)
+        selected = [g for g in groups if g[0].get("selected", True)]
+        metrics = group_metrics(selected)
+        if groups:
+            metrics["group/generated_count"] = len(groups)
+            metrics["group/retry_count"] = len(groups) - len(selected)
+        return metrics
 
     def __call__(self, completions=None, solution=None, **kwargs):
         if completions is None or solution is None:
@@ -151,6 +198,8 @@ class ReFocusReward(ORM):
             batches[key].append({
                 "record_id": record_id,
                 "action": action,
+                "selected": True,
+                "format_ok": compliant(response, action, info.get("first_turn")),
                 "ids": info.get("region_ids", []),
                 "first_turn": info.get("first_turn"),
                 "completion": response,
@@ -171,6 +220,7 @@ def group_metrics(groups):
     mixed = sum(0 < n < len(group) for n, group in zip(counts, groups))
     metrics = {
         "group/count": len(groups),
+        "tool/format_rate": mean(x["format_ok"] for x in samples),
         "group/effective_count": mixed,
         "group/effective_rate": mixed / len(groups),
         "group/all_correct_rate": mean(n == len(g) for n, g in zip(counts, groups)),

@@ -90,6 +90,7 @@ class ModalAppHelpers(TestCase):
                 "src/train/checkpoint.py",
                 "src/train/profiles.json",
                 "src/train/review.json",
+                "src/train/table_val.json",
             ):
                 self.assertFalse(module.ignore_upload(Path(name)), name)
 
@@ -195,8 +196,9 @@ class ModalAppHelpers(TestCase):
             self.assertEqual(args["resume"], "/vol/outputs/run/sft/checkpoint-32")
             self.assertEqual(args["stage"], "full")
             self.assertRegex(args["job_id"], r"^[0-9a-f]{32}$")
-            self.mod.main(task="train", stage="full")
+            self.mod.main(task="train", stage="full", isolate_sft=True, resample=True)
             other = runtime.return_value.remote.call_args.kwargs
+            self.assertTrue(other["isolate_sft"] and other["resample"])
             self.assertNotEqual(args["job_id"], other["job_id"])
 
     def test_eval_routing(self):
@@ -219,7 +221,7 @@ class ModalAppHelpers(TestCase):
             self.mod.main(task="validate", run_dir="outputs/run/grpo")
             args = runtime.return_value.remote.call_args.kwargs
             self.assertEqual(args["validation_run"], "outputs/run/grpo")
-            self.assertEqual(args["limit"], 64)
+            self.assertEqual(args["limit"], 128)
             self.mod.main(task="collab", model="4b", reader="8b", text_ablation=True)
             args = runtime.return_value.remote.call_args.kwargs
             self.assertTrue(args["text_ablation"])

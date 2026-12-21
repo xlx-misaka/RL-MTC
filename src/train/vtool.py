@@ -1,6 +1,7 @@
 """Single optional visual action. No Python or local paths accepted from model output."""
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -285,6 +286,26 @@ def reward(text, gold):
     return float(normalized(pred) == normalized(gold_str))
 
 
+TABLE_VAL = json.loads(Path(__file__).with_name("table_val.json").read_bytes())
+HELD_IMAGES = frozenset(TABLE_VAL.values())
+
+
+def table_validation(data):
+    rows = {}
+    for row in map(json.loads, (data / "pilot_5000.jsonl").read_bytes().splitlines()):
+        if row["id"] in TABLE_VAL:
+            if row["images"][0] != TABLE_VAL[row["id"]] or row["id"] in rows:
+                raise ValueError("Changed or duplicate table validation record")
+            rows[row["id"]] = row
+    if rows.keys() != TABLE_VAL.keys():
+        raise ValueError("Missing table validation records in pilot_5000")
+    return [rows[k] for k in TABLE_VAL]
+
+
+def table_holdout_hash(data):
+    return hashlib.sha256(json.dumps(table_validation(data), sort_keys=True).encode()).hexdigest()
+
+
 def reviewed_rows(source, report=None):
     """Apply audited changes only to exact training examples, never evaluation rows."""
     source = Path(source)
@@ -295,6 +316,8 @@ def reviewed_rows(source, report=None):
     with source.open(encoding="utf-8") as stream:
         for line in stream:
             row = json.loads(line)
+            if training and (row["id"] in TABLE_VAL or row["images"][0] in HELD_IMAGES):
+                continue
             rule = review.get(row["id"]) if training else None
             if rule:
                 if (row["images"][0], row["messages"][0]["content"], row["solution"]) != (

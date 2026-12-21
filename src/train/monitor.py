@@ -57,6 +57,8 @@ class TrainingMonitor(TrainerCallback):
         self.output = Path(args.output_dir)
         self.output.mkdir(parents=True, exist_ok=True)
         profile = json.loads(os.getenv("RLMTC_PROFILE", "{}"))
+        if profile.get("phase") == "grpo" and profile.get("resample"):
+            self.trainer.reward_funcs[0].install_resampling(self.trainer)
         profile["platform"] = "modal" if os.getenv("MODAL_TASK_ID") else "local"
         (self.output / "profile.json").write_text(
             json.dumps(profile, indent=2) + "\n", encoding="utf-8"
@@ -220,10 +222,9 @@ class TrainingMonitor(TrainerCallback):
             from src.train.checkpoint import mark_saved, write_adapter_manifest
 
             write_adapter_manifest(folder, json.loads((self.output / "profile.json").read_bytes()))
-            if os.getenv("RLMTC_JOB_ID"):
-                mark_saved(folder)
-                if signal := os.getenv("RLMTC_COMMIT_FILE"):
-                    Path(signal).touch()
+            mark_saved(folder)
+            if signal := os.getenv("RLMTC_COMMIT_FILE"):
+                Path(signal).touch()
             emit("SAVE", str(folder))
 
     def on_train_end(self, args, state, control, **kwargs):

@@ -71,7 +71,8 @@ opts=(--gpu L40S)
 
 效果对比建议从头运行 pilot，使用同一批 `chart_val` 样本比较 SFT 末步和 GRPO 各检查点。
 验证 pilot 时默认遍历所有已保存的检查点，full 默认选取 100 的倍数和末步。可用 `--interval` 自定义间隔。
-初筛后用全部 813 题复核。新配置每步生成 64 条轨迹，需要重测耗时。
+初筛后用全部 813 题复核。默认每步生成 64 条轨迹。可在 pilot 命令后单独追加 `--isolate-sft` 或 `--resample`
+进行[对照实验](training.md#训练对照选项)。后者最多将生成量翻倍。
 
 如要固定旧 SFT 做对照，可选择以下命令。它只导入训练完成的 SFT 权重，
 不会重新学习修正后的示范，也不会恢复旧优化器。请替换为实际目录并保留上级 `profile.json`。
@@ -143,11 +144,14 @@ run=/vol/outputs/full/实际运行目录/grpo
 
 ```bash
 "${job[@]}" --task validate --model 4b --run-dir "$run" \
-  --interval 100 --limit 64 --batch-size 2
+  --limit 128 --batch-size 2
 "${job[@]}" --task validate --model 4b --run-dir "$run" \
-  --interval 100 --limit 813 --batch-size 2
+  --limit 813 --batch-size 2
+# 新划分的表格验证集，仅适用于确认留出的运行
+"${job[@]}" --task validate --model 4b --run-dir "$run" \
+  --split table_val --limit 37 --batch-size 2
 # 换成验证命令输出的实际最佳路径
-adapter="$run/checkpoint-625"
+adapter="$run/checkpoint-620"
 "${job[@]}" --task download --models 8b --workers 8
 for split in chart_val chart_test table_test; do
   "${job[@]}" --task collab --adapter "$adapter" --split "$split" \

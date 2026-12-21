@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import random
+from collections import defaultdict
 from pathlib import Path
 
 from src.train import vtool
@@ -16,15 +18,35 @@ def image_budget(tokens, adapter):
     return tokens if tokens is not None else 896
 
 
+def evaluation_rows(data, split, limit):
+    if split == "table_val":
+        rows = vtool.table_validation(data)
+        raw = json.dumps(rows, sort_keys=True).encode()
+    else:
+        raw = (data / f"{split}.jsonl").read_bytes()
+        rows = list(map(json.loads, raw.splitlines()))
+    if not rows or len({r["id"] for r in rows}) != len(rows):
+        raise ValueError("Empty split or duplicate IDs")
+    if split == "chart_val" and 0 < limit < len(rows):
+        groups = defaultdict(list)
+        for r in rows:
+            groups[r["source"]].append(r)
+        # Allocate by largest remainder. Keep source order for full evaluations.
+        quotas = {k: limit * len(g) // len(rows) for k, g in groups.items()}
+        order = sorted(groups, key=lambda k: (-(limit * len(groups[k]) % len(rows)), k))
+        for k in order[:limit - sum(quotas.values())]:
+            quotas[k] += 1
+        rng = random.Random(42)
+        rows = [r for k in sorted(groups) for r in rng.sample(groups[k], quotas[k])]
+        rng.shuffle(rows)
+    return rows[:limit or None], hashlib.sha256(raw).hexdigest()
+
+
 def prepare(args, manifest):
-    source = args.data / f"{args.split}.jsonl"
     if args.limit < 0 or args.max_new_tokens < 1:
         raise ValueError("Invalid limit or token budget")
     args.image_tokens = image_budget(args.image_tokens, args.adapter)
-    raw = source.read_bytes()
-    rows = [json.loads(line) for line in raw.splitlines()[: args.limit or None]]
-    if not rows or len({r["id"] for r in rows}) != len(rows):
-        raise ValueError("Empty split or duplicate IDs")
+    rows, digest = evaluation_rows(args.data, args.split, args.limit)
     config = {
         k: str(v) if isinstance(v, Path) else v
         for k, v in vars(args).items()
@@ -34,7 +56,8 @@ def prepare(args, manifest):
         dependency = adapter_profile(args.adapter).get("sft_identity")
         if dependency:
             config["sft_identity"] = dependency
-    config["split_sha256"] = hashlib.sha256(raw).hexdigest()
+    config["split_sha256"] = digest
+    config["selection_sha256"] = hashlib.sha256(json.dumps([r["id"] for r in rows]).encode()).hexdigest()
     config["tools_sha256"] = hashlib.sha256(
         Path(vtool.__file__).read_bytes()
     ).hexdigest()
