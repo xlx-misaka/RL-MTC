@@ -202,6 +202,16 @@ class ModalAppHelpers(TestCase):
             self.assertTrue(other["isolate_sft"] and other["resample"])
             self.assertNotEqual(args["job_id"], other["job_id"])
 
+    def test_grpo_experiments(self):
+        with patch.object(self.mod, "_with_runtime") as runtime:
+            for bad in ({"grpo_micro_batch": 16}, {"grpo_rank": 12}, {"pilot_steps": 100}):
+                with self.assertRaises(ValueError):
+                    self.mod.main(task="train", stage="smoke", **bad)
+            runtime.assert_not_called()
+            self.mod.main(task="train", stage="pilot", grpo_micro_batch=8, grpo_rank=64, pilot_steps=100)
+            self.assertEqual(runtime.return_value.remote.call_args.kwargs["overrides"],
+                             {"grpo_micro_batch": 8, "grpo_rank": 64, "pilot_steps": 100})
+
     def test_eval_routing(self):
         with patch.object(self.mod, "_with_runtime") as runtime:
             for task in ("eval", "collab"):

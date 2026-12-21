@@ -91,6 +91,9 @@ uv run --no-project --python 3.11 bash src/train/run.sh smoke --dry-run
 
 | 参数 | 用途 |
 | --- | --- |
+| `--grpo-micro-batch 8` | 只增大 GRPO 微批量。默认生成批量仍为 16，pilot 累积从 16 降到 8，每步仍为 64 条轨迹 |
+| `--grpo-rank 64` | 只将 GRPO LoRA 从 rank 32、alpha 64 调至 rank 64、alpha 128，保持缩放比。比较同一批验证题 |
+| `--pilot-steps 100` | 从 50 步增至 100 步，常规采样从 400 增至 800 个题位，使用原训练池，学习率调度也随总步数变化 |
 | `--init-from-sft 路径` | 导入已完成的 SFT 末步权重，保留原 `profile.json`。与 `--resume` 互斥 |
 | `--isolate-sft` | pilot/full 排除示范原图上的所有题目，需保留 `prepared/manifest.jsonl`。当前 full 剩 3,883 题，补 5 题后共 486 步 |
 | `--resample` | 全对或全错时最多再抽一组，有差异才替换。最多生成两倍轨迹，恢复后重试题目可能重复 |

@@ -197,6 +197,26 @@ class Profiles(TestCase):
         with self.assertRaisesRegex(ValueError, "Resume mismatch"):
             launcher.batch_options(meta, 1, False, False)
 
+    def test_grpo_scaling_and_resume(self):
+        overrides = launcher.grpo_overrides("pilot", 8, 64, 100)
+        for phase, kind in (("sft", SftArguments), ("grpo", RLHFArguments)):
+            args, meta = plan("pilot", "40", PLANNER, Path("out"), phase, overrides=overrides)
+            cli = HfArgumentParser(DataClassType(kind)).parse_args(command(phase, args)[2:])
+            if phase == "sft":
+                self.assertEqual((cli.per_device_train_batch_size, cli.lora_rank, meta["steps"]), (4, 32, 63))
+            else:
+                self.assertEqual((cli.lora_rank, cli.lora_alpha), (64, 128))
+                self.assertEqual((cli.max_steps, cli.generation_batch_size), (100, 16))
+                self.assertEqual((cli.per_device_train_batch_size, cli.gradient_accumulation_steps), (8, 8))
+                self.assertEqual(meta["training"]["max_steps"], 100)
+            restored = launcher.batch_options(meta, None, False, False)
+            self.assertEqual(restored["micro_batch"], 4)
+            self.assertEqual(restored["overrides"], overrides)
+            with self.assertRaisesRegex(ValueError, "Resume mismatch"):
+                launcher.batch_options(meta, None, False, False, {"grpo_rank": 32})
+        retry, _ = plan("pilot", "40", PLANNER, Path("out"), "grpo", resample=True, overrides=overrides)
+        self.assertEqual(retry["generation_batch_size"], 8)
+
     def test_swanlab_names(self):
         for stage, tier, phase in product(CONFIG["stages"], CONFIG["hardware"], ("sft", "grpo")):
             run = Path(f"outputs/{stage}/4b-1x{tier}-abc_d123")

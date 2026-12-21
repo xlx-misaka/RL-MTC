@@ -63,6 +63,11 @@ sft=/vol/outputs/pilot/20261221-1453-4b-40gb-pilot-v3-baseline-yroo8h9c/sft/chec
   --init-from-sft "$sft" --micro-batch 4
 ```
 
+扩容时把上面 `sft` 换成当前基线的 SFT 末步。先在 smoke 加 `--grpo-micro-batch 8` 看峰值，
+再用相同微批量跑 50 步 pilot。若有效组吞吐量改善，再分别试 `--pilot-steps 100` 和
+`--grpo-rank 64`，用相同验证题比较。详见 [训练对照选项](training.md#训练对照选项)。
+改变参数要新开实验，续训自动沿用已保存的参数。
+
 ## SwanLab 同步与补传
 
 **网页仍显示运行中时**，先看 Modal 的任务数，再查结束日志。

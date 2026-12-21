@@ -88,18 +88,41 @@ def check_model(model, preview):
             raise ValueError("Missing model weights")
 
 
+def grpo_overrides(stage, grpo_micro_batch=0, grpo_rank=0, pilot_steps=0):
+    """Validate optional experiments before allocating a GPU."""
+    choices = {
+        "grpo_micro_batch": (grpo_micro_batch, (1, 2, 4, 8)),
+        "grpo_rank": (grpo_rank, (32, 64)),
+        "pilot_steps": (pilot_steps, (50, 100)),
+    }
+    if pilot_steps and stage != "pilot":
+        raise ValueError("--pilot-steps requires pilot")
+    for key, (value, allowed) in choices.items():
+        if value and value not in allowed:
+            raise ValueError(f"--{key.replace('_', '-')} must be one of {allowed}")
+    return {key: value for key, (value, _) in choices.items() if value}
+
+
 def generation_batch(micro, resample):
-    size = CONFIG["generation_batch_by_micro"][str(micro)]
+    # Hold generation parallelism fixed when comparing GRPO micro batches 4 and 8.
+    size = CONFIG["generation_batch_by_micro"][str(min(micro, 4))]
     return CONFIG["grpo"]["num_generations"] if resample else size
 
 
 def plan(stage, tier, model, run, phase, examples=1000, *, micro_batch=None,
-         resample=False, isolated_size=None):
+         resample=False, isolated_size=None, overrides=None):
     model = Path(model).resolve()
     check_planner_path(model)
     split, steps, save = CONFIG["stages"][stage]
     args = dict(CONFIG["base"], **CONFIG[phase])
     micro = micro_batch or CONFIG["default_micro_batch"]
+    base_micro = micro
+    if phase == "grpo" and overrides:
+        micro = overrides.get("grpo_micro_batch", micro)
+        steps = overrides.get("pilot_steps", steps)
+        if "grpo_rank" in overrides:
+            rank = overrides["grpo_rank"]
+            args.update(lora_rank=rank, lora_alpha=2 * rank)
     batch = args.pop("effective_batch_size")
     if phase == "grpo" and stage == "smoke":
         batch = 32
@@ -144,6 +167,9 @@ def plan(stage, tier, model, run, phase, examples=1000, *, micro_batch=None,
         "sft_examples": examples,
         "engine": "transformers",
     }
+    if overrides:
+        # Preserve the planned GRPO configuration across SFT preemptions.
+        meta.update(grpo_overrides=overrides, base_micro_batch=base_micro)
     record_settings(args, meta)
     return args, meta
 
@@ -176,12 +202,14 @@ def experiment_name(run, phase):
 
 
 def create_run(base, tier, job, resume, init_from_sft=None, *, micro_batch=None,
-               isolate_sft=False, resample=False):
+               isolate_sft=False, resample=False, overrides=None):
     now = datetime.now(timezone(timedelta(hours=8)))
     label = os.getenv("SWANLAB_EXPERIMENT_NAME", "")
     tag = re.sub(r"[^\w-]+", "-", label)[:32].strip("-_")
     micro = micro_batch or CONFIG["default_micro_batch"]
-    size = generation_batch(micro, resample)
+    overrides = overrides or {}
+    grpo_micro = overrides.get("grpo_micro_batch", micro)
+    size = generation_batch(grpo_micro, resample)
     prefix = f"{now:%Y%m%d-%H%M}-{base.name}"
     if tag:
         prefix += f"-{tag}"
@@ -198,6 +226,9 @@ def create_run(base, tier, job, resume, init_from_sft=None, *, micro_batch=None,
     info = {
         "run_name": run.name,
         "micro_batch": micro,
+        "grpo_micro_batch": grpo_micro,
+        "grpo_rank": overrides.get("grpo_rank", CONFIG["base"]["lora_rank"]),
+        "grpo_overrides": overrides,
         "generation_batch_size": size,
         "isolate_sft": isolate_sft,
         "resample": resample,
@@ -287,7 +318,7 @@ def launch(phase, args, meta, preview):
     print(
         f"[{phase.upper():5}] {meta['profile']} | steps={meta['steps']} "
         f"| micro={args['per_device_train_batch_size']} | generation={args.get('generation_batch_size', '-')} "
-        f"| accum={args['gradient_accumulation_steps']} | image tokens={meta['image_tokens']} | {args['output_dir']}",
+        f"| rank={args['lora_rank']} | accum={args['gradient_accumulation_steps']} | image tokens={meta['image_tokens']} | {args['output_dir']}",
         flush=True,
     )
     env = dict(
@@ -399,19 +430,23 @@ def filter_grpo(prepared, data, manifest, expected_digest, multiple):
     return len(lines), padding
 
 
-def batch_options(profile, micro_batch, isolate_sft, resample):
-    saved = profile.get("training", {}).get("per_device_train_batch_size")
+def batch_options(profile, micro_batch, isolate_sft, resample, overrides=None):
+    saved = profile.get("base_micro_batch") or profile.get("training", {}).get("per_device_train_batch_size")
+    previous = profile.get("grpo_overrides", {})
+    if saved and any(previous.get(k) != v for k, v in (overrides or {}).items()):
+        raise ValueError("Resume mismatch: GRPO options. Use --init-from-sft for a new experiment.")
     if saved and micro_batch and int(saved) != micro_batch:
         raise ValueError("Resume mismatch: per_device_train_batch_size")
     return dict(
         micro_batch=micro_batch or int(saved or CONFIG["default_micro_batch"]),
+        overrides=previous or overrides or {},
         isolate_sft=isolate_sft or profile.get("isolate_sft", False),
         resample=resample or profile.get("resample", False),
     )
 
 
 def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_from_sft=None,
-             isolate_sft=False, resample=False, micro_batch=None):
+             isolate_sft=False, resample=False, micro_batch=None, overrides=None):
     if resume and init_from_sft:
         raise ValueError("Choose --resume or --init-from-sft")
     check_model(model, preview)
@@ -440,7 +475,8 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
         if state["max_steps"] != profile["steps"] or resume.parent.name != phase:
             raise ValueError("Inconsistent trainer state")
         verify_resume_files(resume)
-        options = batch_options(profile, micro_batch, isolate_sft, resample)
+        options = batch_options(profile, micro_batch, isolate_sft, resample, overrides)
+        overrides = options["overrides"]
         micro_batch = options["micro_batch"]
         isolate_sft = options["isolate_sft"]
         resample = options["resample"]
@@ -452,6 +488,7 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
                 for k, v in profile.items()
                 if k.endswith("_sha256") or k == "base_model"
             }
+    overrides = grpo_overrides(stage, **(overrides or {}))
     # A new GRPO experiment imports weights only. Actual resumes still validate
     # the entire GRPO configuration and the same immutable SFT parent.
     if phase == "grpo" and profile.get("init_from_sft"):
@@ -501,10 +538,10 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
             identity.update(isolated_size=profile["isolated_size"], padding=profile["padding"])
         elif stage == "full":
             print("[PLAN ] Isolated full step count is recalculated after preparing SFT images")
-    sft, sm = plan(stage, tier, model, run, "sft", examples, micro_batch=micro_batch)
+    sft, sm = plan(stage, tier, model, run, "sft", examples, micro_batch=micro_batch, overrides=overrides)
     grpo, gm = plan(
         stage, tier, model, run, "grpo", examples, micro_batch=micro_batch,
-        resample=resample, isolated_size=identity.get("isolated_size"),
+        resample=resample, isolated_size=identity.get("isolated_size"), overrides=overrides,
     )
     sm.update(identity)
     gm.update(identity, sft_training=imported["training"] if imported else sm["training"])
@@ -586,11 +623,15 @@ def main():
     )
     parser.add_argument("--isolate-sft", action="store_true")
     parser.add_argument("--micro-batch", type=int, choices=list(map(int, CONFIG["generation_batch_by_micro"])))
+    parser.add_argument("--grpo-micro-batch", type=int, default=0)
+    parser.add_argument("--grpo-rank", type=int, default=0)
+    parser.add_argument("--pilot-steps", type=int, default=0)
     parser.add_argument("--resample", action="store_true")
     cli = parser.parse_args()
     if cli.resume and cli.init_from_sft:
         parser.error("Choose --resume or --init-from-sft")
     try:
+        overrides = grpo_overrides(cli.stage, cli.grpo_micro_batch, cli.grpo_rank, cli.pilot_steps)
         gpu = gpu_id(cli.gpus)
         os.environ["CUDA_VISIBLE_DEVICES"] = gpu
         available = "48" if cli.dry_run else tier_for(detect(gpu))
@@ -611,7 +652,7 @@ def main():
         if int(tier) > int(available):
             raise ValueError(f"GPU only supports the {available} GB profile")
         previous = json.loads((cli.resume.parent / "profile.json").read_bytes()) if cli.resume else {}
-        options = batch_options(previous, cli.micro_batch, cli.isolate_sft, cli.resample)
+        options = batch_options(previous, cli.micro_batch, cli.isolate_sft, cli.resample, overrides)
         if cli.dry_run:
             run = base / "preview"
         else:

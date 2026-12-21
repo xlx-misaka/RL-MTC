@@ -19,7 +19,7 @@ import modal
 
 from src.prep.sources import RUNTIME_FILES, SOURCE_DIRS
 from src.weights import PLANNER, READER, check_planner_path
-from src.train.launch import CONFIG as TRAINING_CONFIG
+from src.train.launch import CONFIG as TRAINING_CONFIG, grpo_overrides
 
 APP_NAME = "rl-mtc"
 VOLUME_NAME = "rlmtc-state"
@@ -304,6 +304,7 @@ def train_job(
     isolate_sft: bool = False,
     resample: bool = False,
     micro_batch: int = 0,
+    overrides: dict[str, int] | None = None,
     swanlab_mode: str = "offline",
     swanlab_project: str = "RL-MTC",
     swanlab_name: str = "",
@@ -337,6 +338,8 @@ def train_job(
         cmd.append("--isolate-sft")
     if micro_batch:
         cmd.extend(["--micro-batch", str(micro_batch)])
+    for key, value in grpo_overrides(stage, **(overrides or {})).items():
+        cmd.extend(["--" + key.replace("_", "-"), str(value)])
     if resample:
         cmd.append("--resample")
     with tempfile.TemporaryDirectory() as tmp:
@@ -445,6 +448,9 @@ def main(
     isolate_sft: bool = False,
     resample: bool = False,
     micro_batch: int = 0,
+    grpo_micro_batch: int = 0,
+    grpo_rank: int = 0,
+    pilot_steps: int = 0,
     resume_eval: bool = False,
     text_ablation: bool = False,
     out: str = "",
@@ -470,6 +476,7 @@ def main(
             raise ValueError("Choose --resume or --init-from-sft")
         check_planner_path(resolve_model_dir(model))
         swanlab_mode = resolve_swanlab_mode(swanlab_mode, swanlab_secret)
+        overrides = grpo_overrides(stage, grpo_micro_batch, grpo_rank, pilot_steps)
         if micro_batch and str(micro_batch) not in TRAINING_CONFIG["generation_batch_by_micro"]:
             raise ValueError("Unsupported --micro-batch")
         if memory and str(memory) not in TRAINING_CONFIG["hardware"]:
@@ -492,6 +499,7 @@ def main(
             isolate_sft=isolate_sft,
             resample=resample,
             micro_batch=micro_batch,
+            overrides=overrides,
             swanlab_mode=swanlab_mode,
             swanlab_project=swanlab_project,
             swanlab_name=swanlab_name,
