@@ -102,8 +102,8 @@ def build_train_cmd(
 
 
 def build_eval_cmd(
-    model: str,
     out: str,
+    model: str = "4b",
     adapter: str = "",
     split: str = "chart_val",
     limit: int = 0,
@@ -112,68 +112,37 @@ def build_eval_cmd(
     image_tokens: int = 0,
     max_new_tokens: int = 512,
     resume: bool = False,
+    reader: str = "",
 ) -> list[str]:
-    cmd = [
-        "python",
-        "train/eval.py",
-        "--model",
-        resolve_model_dir(model),
-        "--split",
-        split,
-        "--limit",
-        str(limit),
-        "--batch-size",
-        str(batch_size),
-        "--max-new-tokens",
-        str(max_new_tokens),
-        "--system",
-        "",
-        "--out",
-        out,
-    ]
-    if adapter:
-        cmd.extend(["--adapter", adapter])
-    if direct:
-        cmd.append("--direct")
-    if image_tokens > 0:
-        cmd.extend(["--image-tokens", str(image_tokens)])
-    if resume:
-        cmd.append("--resume")
-    return cmd
-
-
-def build_collab_cmd(
-    out: str,
-    planner: str = "4b",
-    reader: str = "8b",
-    adapter: str = "",
-    split: str = "chart_val",
-    limit: int = 0,
-    batch_size: int = 1,
-    image_tokens: int = 0,
-    max_new_tokens: int = 512,
-    resume: bool = False,
-) -> list[str]:
-    cmd = [
-        "python",
-        "train/eval_collab.py",
-        "--planner",
-        resolve_model_dir(planner),
-        "--reader",
-        resolve_model_dir(reader),
-        "--split",
-        split,
-        "--limit",
-        str(limit),
-        "--batch-size",
-        str(batch_size),
-        "--max-new-tokens",
-        str(max_new_tokens),
-        "--system",
-        "",
-        "--out",
-        out,
-    ]
+    if reader:
+        cmd = [
+            "python",
+            "train/eval_collab.py",
+            "--planner",
+            resolve_model_dir(model),
+            "--reader",
+            resolve_model_dir(reader),
+        ]
+    else:
+        cmd = ["python", "train/eval.py", "--model", resolve_model_dir(model)]
+        if direct:
+            cmd.append("--direct")
+    cmd.extend(
+        [
+            "--split",
+            split,
+            "--limit",
+            str(limit),
+            "--batch-size",
+            str(batch_size),
+            "--max-new-tokens",
+            str(max_new_tokens),
+            "--system",
+            "",
+            "--out",
+            out,
+        ]
+    )
     if adapter:
         cmd.extend(["--adapter", adapter])
     if image_tokens > 0:
@@ -351,7 +320,8 @@ def train_job(
     timeout=21600,
     volumes={VOLUME_MOUNT: VOLUME},
 )
-def eval_single_job(
+def eval_job(
+    reader: str = "",
     validation_run: str = "",
     interval: int = 100,
     model: str = "4b",
@@ -386,48 +356,13 @@ def eval_single_job(
         )
         return
     cmd = build_eval_cmd(
+        reader=reader,
         model=model,
         out=out,
         adapter=adapter,
         split=split,
         limit=limit,
         direct=direct,
-        batch_size=batch_size,
-        image_tokens=image_tokens,
-        max_new_tokens=max_new_tokens,
-        resume=resume,
-    )
-    _run_checked(cmd)
-
-
-@app.function(
-    image=GPU_IMAGE,
-    gpu="L40S",
-    cpu=8,
-    memory=49152,
-    timeout=21600,
-    volumes={VOLUME_MOUNT: VOLUME},
-)
-def eval_collab_job(
-    planner: str = "4b",
-    reader: str = "8b",
-    adapter: str = "",
-    split: str = "chart_val",
-    limit: int = 0,
-    batch_size: int = 4,
-    image_tokens: int = 0,
-    max_new_tokens: int = 512,
-    resume: bool = False,
-    out: str = "outputs/collab/chart_val",
-) -> None:
-    _link_volume()
-    cmd = build_collab_cmd(
-        out=out,
-        planner=planner,
-        reader=reader,
-        adapter=adapter,
-        split=split,
-        limit=limit,
         batch_size=batch_size,
         image_tokens=image_tokens,
         max_new_tokens=max_new_tokens,
@@ -512,40 +447,30 @@ def main(
     elif task == "validate":
         if not run_dir:
             raise ValueError("Specify --run-dir from the READY log")
-        _with_runtime(eval_single_job, gpu=gpu, hf_secret=hf_secret).remote(
+        _with_runtime(eval_job, gpu=gpu, hf_secret=hf_secret).remote(
             validation_run=run_dir,
             model=model,
             limit=limit or 64,
             interval=interval,
             batch_size=batch_size,
         )
-    elif task == "eval":
-        output = out or f"outputs/eval/{split}.jsonl"
-        _with_runtime(eval_single_job, gpu=gpu, hf_secret=hf_secret).remote(
-            model=model,
+    elif task in {"eval", "collab"}:
+        collab = task == "collab"
+        if collab and not reader.strip():
+            raise ValueError("Collaborative evaluation requires a reader")
+        output = f"outputs/collab/{split}" if collab else f"outputs/eval/{split}.jsonl"
+        _with_runtime(eval_job, gpu=gpu, hf_secret=hf_secret).remote(
+            model=planner if collab else model,
+            reader=reader if collab else "",
             adapter=adapter,
             split=split,
             limit=limit,
-            direct=direct,
+            direct=direct and not collab,
             batch_size=batch_size,
             image_tokens=image_tokens,
             max_new_tokens=max_new_tokens,
             resume=resume_eval,
-            out=output,
-        )
-    elif task == "collab":
-        output = out or f"outputs/collab/{split}"
-        _with_runtime(eval_collab_job, gpu=gpu, hf_secret=hf_secret).remote(
-            planner=planner,
-            reader=reader,
-            adapter=adapter,
-            split=split,
-            limit=limit,
-            batch_size=batch_size,
-            image_tokens=image_tokens,
-            max_new_tokens=max_new_tokens,
-            resume=resume_eval,
-            out=output,
+            out=out or output,
         )
     else:
         raise ValueError(

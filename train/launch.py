@@ -21,37 +21,27 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG = json.loads((ROOT / "train/profiles.json").read_text(encoding="utf-8"))
 
 
-def gpu_ids(value):
-    ids = [item.strip() for item in value.split(",")]
-    if (
-        len(ids) != 1
-        or len(set(ids)) != len(ids)
-        or not all(
-            (i.isascii() and i.isdecimal() and str(int(i)) == i)
-            or i.startswith(("GPU-", "MIG-"))
-            for i in ids
-        )
-    ):
+def gpu_id(value):
+    gpu = value.strip()
+    numeric = gpu.isascii() and gpu.isdecimal() and str(int(gpu)) == gpu
+    if "," in gpu or not (numeric or gpu.startswith(("GPU-", "MIG-"))):
         raise ValueError("Select one GPU, e.g. --gpus 0")
-    return ids
+    return gpu
 
 
-def detect(ids):
+def detect(gpu):
     import torch
 
-    if torch.cuda.device_count() != len(ids):
+    if torch.cuda.device_count() != 1:
         raise ValueError(
-            "Selected GPUs unavailable. Check CUDA_VISIBLE_DEVICES and the CUDA driver."
+            "Selected GPU unavailable. Check CUDA_VISIBLE_DEVICES and the CUDA driver."
         )
-    sizes = []
-    for index, gpu in enumerate(ids):
-        with torch.cuda.device(index):
-            device = torch.cuda.get_device_properties(index)
-            if not torch.cuda.is_bf16_supported(including_emulation=False):
-                raise ValueError(f"GPU {gpu} needs native BF16 support")
-            sizes.append(device.total_memory / 2**30)
-            print(f"[GPU  ] {gpu} | {device.name} | {sizes[-1]:.1f} GiB | BF16")
-    return min(sizes)
+    device = torch.cuda.get_device_properties(0)
+    if not torch.cuda.is_bf16_supported(including_emulation=False):
+        raise ValueError(f"GPU {gpu} needs native BF16 support")
+    size = device.total_memory / 2**30
+    print(f"[GPU  ] {gpu} | {device.name} | {size:.1f} GiB | BF16")
+    return size
 
 
 def tier_for(size):
@@ -62,8 +52,7 @@ def tier_for(size):
     raise ValueError("No BF16 training preset below the 40 GB class")
 
 
-def plan(stage, tier, model, run, phase, examples=1000):
-    model = Path(model).resolve()
+def check_model(model, preview):
     check_planner_path(model)
     cfg = model / "config.json"
     if cfg.exists():
@@ -74,6 +63,22 @@ def plan(stage, tier, model, run, phase, examples=1000):
             text.get("num_hidden_layers"),
         ) != (2560, 36):
             raise ValueError("Expected Qwen3-VL-4B-Instruct. 8B is inference-only.")
+    if not preview:
+        if not (model / "config.json").is_file():
+            raise ValueError(f"Missing model config in {model}")
+        index = model / "model.safetensors.index.json"
+        shards = (
+            set(json.loads(index.read_bytes())["weight_map"].values())
+            if index.exists()
+            else {"model.safetensors"}
+        )
+        if not shards or not all((model / s).is_file() for s in shards):
+            raise ValueError("Missing model weights")
+
+
+def plan(stage, tier, model, run, phase, examples=1000):
+    model = Path(model).resolve()
+    check_planner_path(model)
     split, steps, save = CONFIG["stages"][stage]
     args = dict(CONFIG["base"], **CONFIG[phase])
     if phase == "sft":
@@ -171,6 +176,7 @@ def launch(phase, args, meta, preview):
 
 
 def pipeline(stage, tier, model, run, data, resume=None, preview=False):
+    check_model(model, preview)
     split = CONFIG["stages"][stage][0]
     prepared = run / "prepared"
     examples = 32 if stage == "smoke" else 1000
@@ -205,17 +211,6 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False):
         from train.demos import build
         from train.vtool import convert
 
-        if not (model / "config.json").is_file():
-            raise ValueError(f"Missing model config in {model}")
-        index = model / "model.safetensors.index.json"
-        shards = (
-            set(json.loads(index.read_bytes())["weight_map"].values())
-            if index.exists()
-            else {"model.safetensors"}
-        )
-        if not shards or not all((model / s).is_file() for s in shards):
-            raise ValueError("Missing model weights")
-        plan(stage, tier, model, run, "sft")
         examples = build(data, prepared, stage == "smoke")
         convert(data, split, prepared / "grpo.jsonl")
         identity = {
@@ -274,9 +269,9 @@ def main():
     parser.add_argument("--resume", type=Path, default=os.getenv("RESUME"))
     cli = parser.parse_args()
     try:
-        ids = gpu_ids(cli.gpus)
-        os.environ["CUDA_VISIBLE_DEVICES"] = ids[0]
-        available = "48" if cli.dry_run else tier_for(detect(ids))
+        gpu = gpu_id(cli.gpus)
+        os.environ["CUDA_VISIBLE_DEVICES"] = gpu
+        available = "48" if cli.dry_run else tier_for(detect(gpu))
         tier = available if cli.memory == "auto" else cli.memory
         if int(tier) > int(available):
             raise ValueError(f"GPU only supports the {available} GB profile")

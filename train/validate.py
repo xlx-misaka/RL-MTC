@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from train import PLANNER
 from train.checkpoint import model_identity
 
 
@@ -98,7 +99,7 @@ def validate(run, model, data, interval=100, limit=64, batch_size=1):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--run", type=Path, required=True)
-    cli.add_argument("--model", type=Path, required=True)
+    cli.add_argument("--model", type=Path, default=Path(PLANNER))
     cli.add_argument("--data", type=Path, default=Path("data/vtool"))
     cli.add_argument("--interval", type=int, default=100)
     cli.add_argument("--limit", type=int, default=64)

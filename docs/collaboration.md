@@ -2,38 +2,24 @@
 
 ## ReFocus 实验
 
-4B 用SFT → GRPO 管线独立训练。第一轮根据区域标签直答或选择一次编辑，第二轮看到原图、编辑图、
+4B 用 SFT → GRPO 管线独立训练。第一轮根据区域标签直答或选择一次编辑，第二轮看到原图、编辑图、
 工具名称和所选标签后回答。奖励取自 4B 自己的最终答案，8B 只在协同评测时读图。
 训练和评测均不加额外系统提示词。完整英文提示词在 [vtool.py](../train/vtool.py)。
 
-### 准备与训练
+### 准备读数器
 
-先按 [README](../README.md) 准备数据和 GPU 环境。
-`train/model.py` 只下载 8B，`tests.check_weights --model` 可检查两个尺寸。
-4B 下载器首次解析并记录版本，之后自动复用。可通过 `--revision` 指定首次下载的版本。
-
-```bash
-uv run --locked --extra gpu python train/download_4b.py
-```
-
-以下示例使用单张 RTX 6000 Ada 48 GB。训练机只加载 4B。
-预览不需要权重或 GPU。先检查 SFT 和 4 步 GRPO 的生成记录和工具返回图，再开始正式训练。
+先按 [快速训练](../README.md#快速训练) 准备 4B 和数据。协同评测才需要 8B。
+有完整权重时，给第一条命令加上 `--verify` 可仅校验本地文件。
 
 ```bash
-planner=models/Qwen3-VL-4B-Instruct
-opts=(--gpus 0)
-MODEL="$planner" uv run --no-project --python 3.11 bash train/run.sh smoke \
-  "${opts[@]}" --memory 48 --dry-run
-MODEL="$planner" uv run --locked --extra gpu bash train/run.sh smoke "${opts[@]}"
-MODEL="$planner" uv run --locked --extra gpu bash train/run.sh full "${opts[@]}"
+uv run --locked --extra gpu python train/model.py --workers 8
+uv run --locked --extra gpu python -m tests.check_weights \
+  --model models/Qwen3-VL-8B-Instruct
 ```
-
-4B 的两个阶段分别保存适配器。独立评测 4B 时，给 `train/eval.py` 同时传入
-`--model "$planner"` 和该模型训练出的 `--adapter`。8B 保持冻结。
 
 ### 三组配对评测
 
-按 [README 的协同评测步骤](../README.md#协同评测)准备 8B。
+示例使用 48 GB 档，40 GB 档将 `896` 改为 `768`。
 在单卡上依次加载 4B 基座、4B 加载适配器后的版本和同一个 8B 读数器。
 省略 `--adapter` 可在训练前只跑前两组。首次指定新输出目录。
 

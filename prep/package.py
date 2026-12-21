@@ -1,32 +1,53 @@
+"""Validate the training and evaluation splits and archive their referenced images."""
+
 import json
 import tarfile
 from pathlib import Path
 
-p = Path("data/vtool")
+EVAL_SETS = ("chart_test", "chart_val", "table_test")
+SPLITS = (*EVAL_SETS, "pilot_5000", "smoke_32")
 
 
-def files(name):
-    return [json.loads(l) for l in (p / (name + ".jsonl")).open()]
+def package_data(target: Path, folder: Path = Path("data/vtool")) -> None:
+    def rows(split):
+        with (folder / f"{split}.jsonl").open(encoding="utf-8") as stream:
+            records = [json.loads(line) for line in stream]
+        if not records:
+            raise ValueError(f"Empty split: {split}")
+        return records
+
+    def images(records):
+        return {row["images"][0] for row in records}
+
+    pool = rows("pilot_5000")
+    if len(pool) != 5000:
+        raise ValueError("Expected 5000 training rows")
+    if rows("smoke_32") != pool[:32]:
+        raise ValueError("smoke_32 must match the first 32 training rows")
+    training = images(pool)
+    evaluation = set().union(*(images(rows(split)) for split in EVAL_SETS))
+    if training & evaluation:
+        raise ValueError("Training and evaluation images overlap")
+    paths = sorted(training | evaluation)
+    for name in paths:
+        path = folder / name
+        if (
+            Path(name).parent != Path("images")
+            or not path.is_file()
+            or path.is_symlink()
+            or path.parent.is_symlink()
+        ):
+            raise ValueError(f"Missing or invalid image: {name}")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(target, "w") as tar:
+        for split in SPLITS:
+            tar.add(folder / f"{split}.jsonl", f"{split}.jsonl")
+        for name in paths:
+            tar.add(folder / name, Path(name).as_posix())
+        tar.add("docs/data.md", "README.md")
+    print(len(paths), "image files")
 
 
-def images(name):
-    return {r["images"][0] for r in files(name)}
-
-
-eval_sets = ["chart_test", "chart_val", "table_test"]
-ev = set().union(*(images(n) for n in eval_sets))
-assert not images("pilot_5000") & ev
-assert (
-    len(files("pilot_5000")) == 5000 and files("smoke_32") == files("pilot_5000")[:32]
-)
-paths = sorted(ev | images("pilot_5000"))
-Path("dist").mkdir(exist_ok=True)
-with tarfile.open("dist/vtool_autodl.tar", "w") as tar:
-    for n in eval_sets + ["pilot_5000", "smoke_32"]:
-        tar.add(p / (n + ".jsonl"), n + ".jsonl")
-    for path in paths:
-        tar.add(p / path, arcname=Path(path).as_posix())
-    tar.add("docs/data.md", "README.md")
-with tarfile.open("dist/vtool_autodl.tar") as tar:
-    assert set(paths) <= set(tar.getnames())
-print(len(paths), "image files")
+if __name__ == "__main__":
+    package_data(Path("dist/vtool_autodl.tar"))

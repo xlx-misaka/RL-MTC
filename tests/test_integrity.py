@@ -1,11 +1,13 @@
 """Offline training identity, pinned download and validation-selection tests."""
 
 import json
+import tarfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from prep.package import EVAL_SETS, package_data
 from train.checkpoint import model_identity, validate_resume
 from train.download_4b import download
 from train.launch import plan
@@ -13,6 +15,29 @@ from train.validate import validate
 
 
 class Integrity(TestCase):
+    def test_data_archive(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "dist/data.tar"
+            (root / "images").mkdir()
+            for name in ("train", "eval"):
+                (root / "images" / name).write_bytes(b"image")
+            train = '{"images":["images/train"]}\n'
+            test = '{"images":["images/eval"]}\n'
+            for split in EVAL_SETS:
+                (root / f"{split}.jsonl").write_text(test)
+            (root / "pilot_5000.jsonl").write_text(train * 5000)
+            smoke = root / "smoke_32.jsonl"
+            smoke.write_text(test * 32)
+            self.assertRaisesRegex(ValueError, "smoke_32", package_data, target, root)
+            smoke.write_text(train * 32)
+            package_data(target, root)
+            with tarfile.open(target) as tar:
+                self.assertEqual(tar.getnames().count("images/train"), 1)
+                self.assertIn("images/eval", tar.getnames())
+            (root / "chart_val.jsonl").write_text(train)
+            self.assertRaisesRegex(ValueError, "overlap", package_data, target, root)
+
     def test_resume(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

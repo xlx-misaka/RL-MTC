@@ -16,7 +16,7 @@ from transformers import HfArgumentParser
 from transformers.hf_argparser import DataClassType
 
 from train import PLANNER
-from train.launch import CONFIG, command, gpu_ids, pipeline, plan, tier_for
+from train.launch import CONFIG, command, gpu_id, pipeline, plan, tier_for
 
 
 class Profiles(TestCase):
@@ -61,8 +61,10 @@ class Profiles(TestCase):
 
     def test_selection(self):
         self.assertEqual([tier_for(x) for x in (39.5, 47)], ["40", "48"])
-        for value in ("0,1", "", "-1"):
-            self.assertRaises(ValueError, gpu_ids, value)
+        for value in ("0", "2", "GPU-abc", "MIG-abc"):
+            self.assertEqual(gpu_id(value), value)
+        for value in ("0,1", "", "-1", "01", "GPU-abc,0"):
+            self.assertRaises(ValueError, gpu_id, value)
         self.assertRaises(ValueError, tier_for, 24)
         with self.assertRaisesRegex(ValueError, "inference-only"):
             plan("full", "48", "models/Qwen3-VL-8B-Instruct", Path("out"), "sft")

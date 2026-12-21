@@ -145,6 +145,28 @@ class ModalAppHelpers(TestCase):
             self.assertEqual(args["resume"], "/vol/outputs/run/sft/checkpoint-32")
             self.assertEqual(args["stage"], "full")
 
+    def test_eval_routing(self):
+        with patch.object(self.mod, "_with_runtime") as runtime:
+            for task in ("eval", "collab"):
+                self.mod.main(task=task, model="8b", direct=True, resume_eval=True)
+                args = runtime.return_value.remote.call_args.kwargs
+                cmd = self.mod.build_eval_cmd(**args)
+                self.assertIn("--resume", cmd)
+                if task == "collab":
+                    self.assertIn("--reader", cmd)
+                    self.assertIn(self.mod.PLANNER, cmd)
+                    self.assertNotIn("--direct", cmd)
+                    self.assertIn("outputs/collab/chart_val", cmd)
+                else:
+                    self.assertIn("--direct", cmd)
+                    self.assertIn(self.mod.READER, cmd)
+                    self.assertNotIn("--reader", cmd)
+                    self.assertIn("outputs/eval/chart_val.jsonl", cmd)
+            self.mod.main(task="validate", run_dir="outputs/run/grpo")
+            args = runtime.return_value.remote.call_args.kwargs
+            self.assertEqual(args["validation_run"], "outputs/run/grpo")
+            self.assertEqual(args["limit"], 64)
+
     def test_command_builders(self):
         train_cmd = self.mod.build_train_cmd("full", "4b", memory=40)
         self.assertEqual(
@@ -177,9 +199,9 @@ class ModalAppHelpers(TestCase):
         self.assertIn("--system", eval_cmd)
         self.assertNotIn("--direct", eval_cmd)
 
-        collab_cmd = self.mod.build_collab_cmd(
+        collab_cmd = self.mod.build_eval_cmd(
             out="outputs/collab/chart_test",
-            planner="4b",
+            model="4b",
             reader="8b",
             adapter="/vol/outputs/ckpt",
             split="chart_test",

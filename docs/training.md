@@ -4,6 +4,34 @@
 详细参数与验收标准见 [两阶段方案](4b-training.md)。安装与下载见 [README](../README.md#快速训练)。
 云端使用 [Modal 指南](modal.md)。
 
+## AutoDL 套件
+
+**已有 AutoDL 套件**时，将 `dist/rlmtc-kit.tar` 和同目录的 `.sha256` 文件上传至
+`/root/autodl-tmp/`。套件包括代码、依赖锁文件、训练子集和评估数据，模型权重需另备。
+
+```bash
+cd /root/autodl-tmp
+sha256sum -c rlmtc-kit.tar.sha256
+mkdir -p RL-MTC && cd RL-MTC
+tar xf ../rlmtc-kit.tar
+mkdir -p data/vtool
+tar xf data/vtool_autodl.tar -C data/vtool
+```
+
+## 训练前检查
+
+训练机只需准备 4B。下载器先解析版本，再将版本写入模型目录的
+`.modal_revision.txt`。结构检查支持单文件和分片权重。
+
+```bash
+uv sync --locked --extra gpu
+uv pip check
+nvidia-smi
+uv run --locked --extra gpu python -m tests.check_weights
+uv run --locked --extra gpu python -m tests.check --swift
+uv run --locked --extra gpu python -m tests.test_turn
+```
+
 ## 检查示范
 
 在项目根目录运行。训练命令自动生成自己的副本，下面的预览用于人工抽检。
@@ -109,3 +137,39 @@ unset IMAGE_MAX_TOKEN_NUM
 ```
 
 分别报告两份测试集的准确率、调用率、耗时和按图片分组的配对置信区间。
+
+## 本地 CPU 检查
+
+Linux x86_64 支持全部依赖组，Windows AMD64 支持基础环境、`hub` 和 `modal`。
+Windows 本地可直接运行 `uv sync --locked --extra modal` 提交 Modal 任务。
+Windows 离线测试可运行 `test_vtool`、`test_collab`、`test_resume` 与 `test_modal_app`。
+完整的 `cpu` / `gpu` 训练框架预检需在 Linux x86_64 或 WSL2 中运行。
+`cpu_step` 使用随机初始化的小模型检查 LoRA 梯度更新，不产出正式适配器。
+权重、轨迹和梯度检查需要先准备 4B 模型目录。
+
+```bash
+uv sync --locked --extra cpu --extra modal
+uv run --locked --extra cpu --extra modal python -m tests.test_vtool
+uv run --locked --extra cpu --extra modal python -m unittest \
+  tests.test_profiles tests.test_collab tests.test_resume \
+  tests.test_modal_app tests.test_integrity
+uv run --locked --extra cpu --extra modal python -m tests.test_monitor
+uv run --locked --extra cpu --extra modal python -m tests.check_weights
+uv run --locked --extra cpu --extra modal python -m tests.check --swift
+uv run --locked --extra cpu --extra modal python -m tests.test_turn
+uv run --locked --extra cpu --extra modal python -m tests.cpu_step
+```
+
+## 重新打包
+
+准备好 `data/vtool/` 后，在根目录执行。套件包含代码、文档、锁文件和可直接解压的数据包。
+模型权重、虚拟环境、训练输出与密钥不随包分发。
+Modal 与 AutoDL 使用 [运行文件清单](../prep/sources.py)，新增脚本时同步更新它。
+包内 `manifest.json` 记录项目版本、Git 提交、工作区修改状态和文件摘要。
+`--check` 比对当前源码与套件。数据更新后重新打包即可。
+
+```bash
+uv run --no-project --python 3.11 python prep/kit.py
+uv run --no-project --python 3.11 python prep/kit.py --check
+(cd dist && sha256sum -c rlmtc-kit.tar.sha256)
+```

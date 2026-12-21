@@ -12,13 +12,14 @@ import tomllib
 from pathlib import Path
 
 if __package__:
+    from .package import package_data
     from .sources import RUNTIME_FILES
 else:
+    from package import package_data
     from sources import RUNTIME_FILES
 
 DIST = Path("dist")
 KIT = DIST / "rlmtc-kit.tar"
-DATA = DIST / "vtool_autodl.tar"
 PACKED_DATA = "data/vtool_autodl.tar"
 FILES = sorted(
     RUNTIME_FILES
@@ -58,7 +59,6 @@ def git(*args):
 
 def build():
     hashes = source_hashes()
-    hashes[PACKED_DATA] = digest(DATA)
     status = git("status", "--porcelain")
     info = {
         "version": tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))[
@@ -68,13 +68,17 @@ def build():
         "dirty": bool(status) if status is not None else None,
         "sha256": hashes,
     }
-    payload = json.dumps(info, indent=2).encode() + b"\n"
+    DIST.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=DIST) as tmp:
+        data = Path(tmp) / "vtool_autodl.tar"
+        package_data(data)
+        hashes[PACKED_DATA] = digest(data)
+        payload = json.dumps(info, indent=2).encode() + b"\n"
         temp = Path(tmp) / KIT.name
         with tarfile.open(temp, "w") as tar:
             for name in FILES:
                 tar.add(name, arcname=name, recursive=False)
-            tar.add(DATA, arcname=PACKED_DATA)
+            tar.add(data, arcname=PACKED_DATA)
             header = tarfile.TarInfo("manifest.json")
             header.size = len(payload)
             tar.addfile(header, io.BytesIO(payload))
@@ -111,8 +115,6 @@ def check(path):
                     or hashlib.sha256(src.read()).hexdigest() != expected
                 ):
                     raise ValueError(f"Outdated kit: {name}")
-        if DATA.exists() and digest(DATA) != hashes[PACKED_DATA]:
-            raise ValueError("Data package changed. Rebuild the kit.")
         with member(tar, PACKED_DATA) as stream:
             value = hashlib.sha256()
             while chunk := stream.read(1024 * 1024):
