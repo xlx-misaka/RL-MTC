@@ -15,15 +15,17 @@ uv run --locked --extra modal modal setup
 
 ```bash
 cli=(uv run --locked --extra modal modal)
-job=("${cli[@]}" run modal_app.py)
+job=("${cli[@]}" run -m src.modal_app)
 ```
 
-上传清单在 [prep/sources.py](../prep/sources.py)，仅包含指定代码、配置和依赖文件。
+上传清单在 [src/prep/sources.py](../src/prep/sources.py)，仅包含指定代码、配置和依赖文件。
 本地模型、数据目录、日志、密钥和未列出的文件不会通过目录挂载上传。
 在线日志需在 Modal 创建含 `SWANLAB_API_KEY` 的 Secret，并为训练加上
 `--swanlab-secret swanlab-secret`。默认 `--swanlab-mode auto`，传入 Secret 时在线同步，省略时离线记录。
 可显式使用 `--swanlab-mode offline` 或 `disabled`。指定 `online` 却未提供 Secret 时会在申请 GPU 前报错。
-SwanLab 项目名用 `--swanlab-project` 设置，实验名用 `--swanlab-name` 设置。
+`--swanlab-project` 设置 SwanLab 项目名。默认实验名如 `smoke-4b-sft-jzpwzyhg` 和
+`smoke-4b-grpo-jzpwzyhg`，末尾对应同一次启动的输出目录后缀。续训会创建新目录并使用新后缀。
+传入 `--swanlab-name baseline` 时，两个阶段分别命名为 `baseline-sft` 和 `baseline-grpo`。
 
 ## 准备数据和模型
 
@@ -44,18 +46,36 @@ SwanLab 项目名用 `--swanlab-project` 设置，实验名用 `--swanlab-name` 
 
 ## 预检和训练
 
-单卡 L40S 使用 48 GB 档。每个训练任务依次启动 SFT 和 GRPO。首次使用先检查 smoke 的两个阶段。
+[训练规模与显存](training.md#训练规模与显存)由单卡训练配置控制。单次训练任务上限为 24 小时，预留保存与续训时间。L40S 若报告 44.4 GiB，会选择 40 GB 档。
+以 `[GPU]` 和 `[SFT]` 日志为准，续训时保持原来的显存档位和图像 token 上限。
+每个训练任务依次启动 SFT 和 GRPO。首次使用先检查 smoke 的两个阶段。
 
 ```bash
 "${job[@]}" --task preflight --gpu L40S --model 4b
-opts=(--gpu L40S --swanlab-secret swanlab-secret)
+opts=(--gpu L40S)
+# 已配置在线日志时再执行下一行
+# opts+=(--swanlab-secret swanlab-secret)
 "${job[@]}" --task train --stage smoke "${opts[@]}"
 ```
 
 确认日志、显存和预算后再提交正式训练。可先把 `full` 改成 `pilot` 计时。
+下面的 `--detach` 允许本地断开后继续运行。pilot 和 full 在 GPU 容器中并发读取训练图片，
+暂存到本地磁盘后再生成示范和校验数据。`[DATA]` 会报告图片复制进度，这段时间仍会计费。
 
 ```bash
-"${job[@]}" --task train --stage full "${opts[@]}"
+"${cli[@]}" run --detach -m src.modal_app --task train --stage full "${opts[@]}"
+```
+
+## SwanLab 离线补传
+
+先按[训练监控](training.md#训练监控)确认实际记录模式。仅对 `offline` 阶段执行以下命令。
+在本机登录 SwanLab，把路径换成卷内的实际目录。GRPO 对应目录为 `grpo/swanlog`。
+
+```bash
+logs=outputs/pilot/实际运行目录/sft/swanlog
+dest=$(mktemp -d)
+"${cli[@]}" volume get rlmtc-state "$logs" "$dest/swanlog"
+find "$dest" -type d -name 'run-*' -exec uvx --from swanlab==0.10.7 swanlab sync {} \;
 ```
 
 ## 找到实际运行目录和断点
@@ -73,13 +93,17 @@ run=/vol/outputs/full/实际运行目录/grpo
 
 ## 验证选点与协同评估
 
+评测顺序和指标见[评测指南](evaluation.md)。使用上节的 `run` 指向当前 GRPO 目录。
+仅评 4B 时，跳过 8B 下载和 `collab` 循环。
+
 ```bash
 "${job[@]}" --task validate --model 4b --run-dir "$run" \
   --interval 100 --limit 64 --batch-size 2
-# 协同评测前再下载冻结的 8B
-"${job[@]}" --task download --models 8b --workers 8
+"${job[@]}" --task validate --model 4b --run-dir "$run" \
+  --interval 100 --limit 813 --batch-size 2
 # 换成验证命令输出的实际最佳路径
 adapter="$run/checkpoint-625"
+"${job[@]}" --task download --models 8b --workers 8
 for split in chart_val chart_test table_test; do
   "${job[@]}" --task collab --adapter "$adapter" --split "$split" \
     --batch-size 4 --out "outputs/collab/$split"
@@ -88,7 +112,6 @@ done
   --batch-size 4 --out outputs/eval/4b_rl_chart_val.jsonl
 ```
 
-`validate` 默认检查 64 题，完整验证用 `--limit 813`。仅在验证集上选点。
 `eval` 和 `collab` 中断时保留参数及输出路径，加 `--resume-eval`。
 正式评估应固定图像上限，比较结果时使用同一版本的验证或测试数据。
 

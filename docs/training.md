@@ -1,8 +1,7 @@
 # 单卡 4B 训练操作指南
 
-唯一训练路径为 SFT → GRPO。两个阶段共享 BF16、LoRA rank 32、alpha 64 和视觉上限。
-详细参数与验收标准见 [两阶段方案](4b-training.md)。安装与下载见 [README](../README.md#快速训练)。
-云端使用 [Modal 指南](modal.md)。
+首次安装和下载见 [快速训练](../README.md#快速训练)。使用云端时参照 [Modal 指南](modal.md)。
+[技术架构](architecture.md) 解释工具协议与阶段交接。
 
 ## AutoDL 套件
 
@@ -27,9 +26,9 @@ tar xf data/vtool_autodl.tar -C data/vtool
 uv sync --locked --extra gpu
 uv pip check
 nvidia-smi
-uv run --locked --extra gpu python -m tests.check_weights
-uv run --locked --extra gpu python -m tests.check --swift
-uv run --locked --extra gpu python -m tests.test_turn
+uv run --locked --extra gpu python -m src.tests.check_weights
+uv run --locked --extra gpu python -m src.tests.check --swift
+uv run --locked --extra gpu python -m src.tests.test_turn
 ```
 
 ## 检查示范
@@ -37,32 +36,98 @@ uv run --locked --extra gpu python -m tests.test_turn
 在项目根目录运行。训练命令自动生成自己的副本，下面的预览用于人工抽检。
 
 ```bash
-uv run --locked python -m train.demos
+uv run --locked python -m src.train.demos
 ```
 
 `outputs/demo-review/manifest.jsonl` 记录原题 ID、动作和标签，与 `sft.jsonl` 逐行对应。
-检查每种动作至少 25 条，按图片路径打开原图和编辑图。优先检查遮挡是否破坏单位、列名和比较对象。
-规则先选动作再填答案，不能保证每个示范都正确。修正规则后应重新生成并复查。
+按图片路径打开原图和编辑图，检查遮挡是否破坏单位、列名和比较对象。
+
+1. 各动作随机抽查 25 条，人工核对定位、证据可读性和最终答案。建议每类至少 23 条合格。
+   不合格先修订规则并重新抽查。配额可浮动，宁可缩至 500 条也不复制错误或含糊示范。
+2. 如需诊断选区，可从未入选 SFT 的训练题中另取 64 题，人工记录可接受区域。
+   这些题仍可能参与 GRPO，因此不得用来报告泛化能力或选择最终模型。
+
+## 训练规模与显存
+
+| 规模 | SFT 示范 / 更新步数 | GRPO 更新步数 | 用途 |
+| --- | --- | ---: | --- |
+| `smoke` | 32 / 2 | 4 | 检查工具交互、两阶段交接和保存 |
+| `pilot` | 最多 1,000 / 63 | 50 | 测显存和耗时 |
+| `full` | 最多 1,000 / 63 | 625 | 在 5,000 条训练题上正式训练 |
+
+[训练配置](../src/train/profiles.json) 由三个规模共用。默认使用首张可见卡，按检测到的显存自动选档。
+用 `--gpus 1` 选择第二张卡，`--memory 40` 可手动降档。无 GPU 时可以预览两阶段命令。
+
+```bash
+uv run --no-project --python 3.11 bash src/train/run.sh smoke --dry-run
+```
+
+| 参数 | 单张 40 GB | 单张 48 GB |
+| --- | --- | --- |
+| 示例硬件 | A100 40 GB | RTX A6000、RTX 6000 Ada、L40S |
+| 单图视觉 token 上限 | 768 | 896 |
+| 最大序列长度 | 4,096 | 4,096 |
+| GRPO 生成引擎 | Transformers | Transformers |
+| 每题采样数 / 生成批量 | 4 / 4 | 4 / 4 |
+| 每卡微批量 | 1 | 1 |
+| SFT / GRPO 梯度累积 | 16 / 32 | 16 / 32 |
+
+两档均使用 BF16、梯度检查点、冻结视觉编码器与连接层。语言层线性投影使用 LoRA，
+rank 32、alpha 64、dropout 0。两阶段均设 warmup 比例 0.03、梯度裁剪 1.0、种子 42。
+保留相同工具提示，每题最多一次编辑、两轮生成。对照实验固定分辨率，跨卡对比统一用 768。
+
+### 第一阶段 · SFT
+
+学习率 `2e-5`，训练 1 个 epoch，每次更新 16 条示范。500–1,000 条约为 32–63 步。
+保存半程和末尾适配器。先用少量样本确认单图直答与双图工具轨迹均可反向传播。
+
+**正式训练前的人工检查**　检查固定诊断题中是否出现合法编辑、是否正确选区，以及编辑后是否给出可解析答案。
+若完全不调用工具、只重复同一动作或大量选错区域，先检查监督掩码和标签映射。
+同时在固定的 64 道 `chart_val` 上比较基座与 SFT，若明显退化则扩至完整验证集复核。
+
+### 第二阶段 · GRPO
+
+交接时检查初始 KL 和可训练参数。原理见 [GRPO 如何接续 SFT](architecture.md#grpo-如何接续-sft)。
+
+- 学习率 `5e-6`，KL 系数 0.01，温度 1.0，top-p 0.95，每轮最多生成 512 token。
+- 每次更新约 8 题 × 4 条轨迹，共 32 条。正式训练 625 步，约 20,000 条轨迹。
+- 按现有 `refocus_match` 匹配最终答案，正确得 1 分，否则得 0 分。直答与编辑同分。
+  监控非法请求和定位质量，不单独奖励调用次数。
+- full 每 50 步以及最后一步保存检查点，保留最近 12 个。SFT 适配器单独保留。
+  记录 SFT 父检查点摘要，续训时校验来源。
+
+## 试跑与预算
+
+1. **2 步 SFT + 4 步 GRPO smoke**。确认加载后的策略与 SFT 适配器在同题贪心解码结果一致，
+   检查有无非有限损失、真实双图轨迹和可重载的检查点。
+2. **50 步 pilot**。先完成一轮 SFT，再启动 50 步 GRPO。测量第 6–50 步平均墙钟时间和峰值显存，
+   覆盖长问题和双图样本。建议留出约 10% 显存余量。若大量组奖励完全相同，先查评分和动作分布。
+3. **625 步 full**。独立执行 SFT 和完整 GRPO。若提升不明显，保留 SFT 作为候选结果。
+
+出现显存不足时，先将单图上限从 896 降至 768，再尝试 `export IMAGE_MAX_TOKEN_NUM=640`，评测时保持相同上限，抽查小字可读性。
+如仍然超限，保留错误日志并排查显存占用，不自动改变 LoRA 结构或采样策略。
+
+设 pilot 实测每次更新为 t 秒，正式训练约需 625 × t ÷ 3,600 小时。
+例如 60 秒/步约 10.4 小时，120 秒/步约 20.8 小时。另计示范审核、SFT、试跑、存盘和评测。
+以上仅为估算，实际吞吐和显存需在目标机器测量。
 
 ## 启动与续训
 
+首次试跑和正式训练见[快速训练](../README.md#快速训练)。需要估算训练时长时，单独执行 pilot。
+
 ```bash
-uv run --locked --extra gpu bash train/run.sh smoke
-uv run --locked --extra gpu bash train/run.sh pilot
-uv run --locked --extra gpu bash train/run.sh full
+uv run --locked --extra gpu bash src/train/run.sh pilot
 ```
 
-按需分别执行。三个规模独立，均执行两阶段。默认只使用首张可见卡。
-单卡 40 GB 和 48 GB 的图像上限分别为 768、896。显存紧张时可在启动前设
-`export IMAGE_MAX_TOKEN_NUM=640`，保持训练与评测一致。
-
-SFT 运行一轮，中途和末步保存。GRPO 从末步适配器加载可训练参数，使用新优化器。
+每次新实验都从基座开始。每次运行在 `outputs/<规模>/<运行目录>/` 创建独立目录。
+`prepared/` 保存训练输入，`sft/` 和 `grpo/` 分别保存配置、逐步日志、检查点和结束摘要。
+阶段交接由启动器自动完成。
 若任务被中断，传入同一规模下的 `--resume`。未完成的 SFT 会先恢复，再启动 GRPO。
 传入已完成的 SFT 末步可直接执行交接。传入 GRPO 断点则检查原始 SFT 目录、摘要和参数后恢复。
-不要移动父目录。早期单阶段实验仅供评测。
+不要移动父目录。续训时会校验示范、视觉工具和奖励插件的文件摘要，旧版源码生成的检查点可能无法直接续训。早期单阶段实验仅供评测。
 
 ```bash
-uv run --locked --extra gpu bash train/run.sh full \
+uv run --locked --extra gpu bash src/train/run.sh full \
   --resume outputs/full/实际运行目录/grpo/checkpoint-50
 ```
 
@@ -78,7 +143,9 @@ export SWANLAB_PROJECT_NAME=RL-MTC
 
 检测到环境变量中的密钥或 SwanLab 登录记录时启用在线同步，否则使用离线模式。
 可用 `SWANLAB_MODE=online` 显式要求联网，使用自建服务时建议显式指定。
-网络不可用时请提前设置 `SWANLAB_MODE=offline`，在线初始化失败会报错。
+网络不可用时请提前设置 `SWANLAB_MODE=offline`，在线初始化失败会尝试离线记录。
+离线初始化也失败时，`summary.json` 中的 `swanlab_mode` 为 `jsonl`，仅保留本地日志，无法用 `swanlab sync` 补传。
+若 `swanlab_log_failed` 为 1，请对照本地日志检查线上缺失的步数。
 用 `SWANLAB_MODE=disabled` 可只写本地日志。
 每次启动默认创建独立实验，可用 `SWANLAB_EXPERIMENT_NAME` 命名。
 续训从检查点的全局步数继续，若要延续同一在线实验，请同时设置
@@ -109,34 +176,13 @@ uv run --locked --extra gpu swanlab sync /实际路径/swanlog/run-xxx
 | GiB、s/it、ETA | 峰值预留显存、本次启动以来平均每步耗时、预计剩余时间 |
 
 终端只展示当前步骤实际返回的字段。SwanLab 使用 `global_step` 为横轴，数值指标归入 `train/*` 和 `tool/*`。
-`train/monitor.py` 通过自定义回调上报指标、实验配置和摘要。
+`src/train/monitor.py` 通过自定义回调上报指标、实验配置和摘要。
 保留 `--report_to none` 以避免重复上报和自动上传问答表格。
 逐题生成结果、图片、权重和独立评估文件保留在本地。
 在 READY 显示的目录中，`logging.jsonl` 保存逐步日志，
 `summary.json` 保存正常结束时各指标的最近有效值及实验 ID（如有）。
 
-## 测试集评估
-
-按 [验证集选择检查点](../README.md#按验证集选择检查点) 固定最终适配器后再运行。
-将两个路径替换为实际检查点。示例使用 48 GB 档，40 GB 改用 768。
-
-```bash
-SFT=outputs/full/实际运行目录/sft/checkpoint-63
-FINAL=outputs/full/实际运行目录/grpo/checkpoint-625
-export IMAGE_MAX_TOKEN_NUM=896
-for split in chart_test table_test; do
-  out=outputs/eval/$split
-  cmd=(uv run --locked --extra gpu python -m train.eval --split "$split")
-  "${cmd[@]}" --out "$out/base.jsonl"
-  "${cmd[@]}" --adapter "$SFT" --out "$out/sft.jsonl"
-  "${cmd[@]}" --adapter "$FINAL" --out "$out/grpo.jsonl"
-  uv run --locked --extra gpu python -m train.compare \
-    "$out/sft.jsonl" "$out/grpo.jsonl"
-done
-unset IMAGE_MAX_TOKEN_NUM
-```
-
-分别报告两份测试集的准确率、调用率、耗时和按图片分组的配对置信区间。
+训练完成后，按[评测指南](evaluation.md)选择检查点并比较三组模型。
 
 ## 本地 CPU 检查
 
@@ -149,27 +195,27 @@ Windows 离线测试可运行 `test_vtool`、`test_collab`、`test_resume` 与 `
 
 ```bash
 uv sync --locked --extra cpu --extra modal
-uv run --locked --extra cpu --extra modal python -m tests.test_vtool
+uv run --locked --extra cpu --extra modal python -m src.tests.test_vtool
 uv run --locked --extra cpu --extra modal python -m unittest \
-  tests.test_profiles tests.test_collab tests.test_resume \
-  tests.test_modal_app tests.test_integrity
-uv run --locked --extra cpu --extra modal python -m tests.test_monitor
-uv run --locked --extra cpu --extra modal python -m tests.check_weights
-uv run --locked --extra cpu --extra modal python -m tests.check --swift
-uv run --locked --extra cpu --extra modal python -m tests.test_turn
-uv run --locked --extra cpu --extra modal python -m tests.cpu_step
+  src.tests.test_profiles src.tests.test_collab src.tests.test_resume \
+  src.tests.test_modal_app src.tests.test_integrity
+uv run --locked --extra cpu --extra modal python -m src.tests.test_monitor
+uv run --locked --extra cpu --extra modal python -m src.tests.check_weights
+uv run --locked --extra cpu --extra modal python -m src.tests.check --swift
+uv run --locked --extra cpu --extra modal python -m src.tests.test_turn
+uv run --locked --extra cpu --extra modal python -m src.tests.cpu_step
 ```
 
 ## 重新打包
 
 准备好 `data/vtool/` 后，在根目录执行。套件包含代码、文档、锁文件和可直接解压的数据包。
 模型权重、虚拟环境、训练输出与密钥不随包分发。
-Modal 与 AutoDL 使用 [运行文件清单](../prep/sources.py)，新增脚本时同步更新它。
+Modal 与 AutoDL 使用 [运行文件清单](../src/prep/sources.py)，新增脚本时同步更新它。
 包内 `manifest.json` 记录项目版本、Git 提交、工作区修改状态和文件摘要。
 `--check` 比对当前源码与套件。数据更新后重新打包即可。
 
 ```bash
-uv run --no-project --python 3.11 python prep/kit.py
-uv run --no-project --python 3.11 python prep/kit.py --check
+uv run --no-project --python 3.11 python src/prep/kit.py
+uv run --no-project --python 3.11 python src/prep/kit.py --check
 (cd dist && sha256sum -c rlmtc-kit.tar.sha256)
 ```

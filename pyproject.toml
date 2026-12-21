@@ -52,4 +52,4 @@ explicit = true
 pythonVersion = "3.11"
 venvPath = "."
 venv = ".venv"
-include = ["prep", "train", "tests", "modal_app.py"]
+include = ["src"]

@@ -1,0 +1,130 @@
+"""Exercise the installed trainer callbacks and SwanLab SDK without network or GPU."""
+
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import swanlab
+
+import torch
+from swift.callbacks import callbacks_map
+from swift.trainers.patcher import PrinterCallbackNew
+from transformers import Trainer, TrainingArguments
+
+from src.train.refocus_plugin import TrainingMonitor
+
+
+class TrackingFailures(TestCase):
+    def exercise(self, init):
+        with TemporaryDirectory() as tmp, patch.dict(
+            os.environ, {"SWANLAB_MODE": "online", "RLMTC_PROFILE": "{}"}
+        ), patch("swanlab.init", side_effect=init):
+            monitor = TrainingMonitor(None, SimpleNamespace())
+            args = SimpleNamespace(output_dir=tmp)
+            state = SimpleNamespace(is_world_process_zero=True, global_step=0, max_steps=1)
+            monitor.on_train_begin(args, state, None, model=torch.nn.Linear(1, 1))
+            state.global_step = 1
+            monitor.on_log(args, state, None, logs={"loss": 0.125})
+            monitor.on_train_end(args, state, None)
+            self.assertEqual(json.loads((Path(tmp) / "logging.jsonl").read_text())["loss"], 0.125)
+            summary = json.loads((Path(tmp) / "summary.json").read_text())
+            self.assertEqual(summary["global_step"], 1)
+            if summary["swanlab_mode"] == "offline":
+                history = next((Path(tmp) / "swanlog").rglob("*.swanlab"))
+                self.assertIn(b"train/loss", history.read_bytes())
+            return summary
+
+    def test_gateway_failure_uses_real_offline_sdk(self):
+        real_init = swanlab.init
+        attempts = []
+
+        def init(**options):
+            attempts.append(options["mode"])
+            self.assertEqual(options["on_online_error"], "offline")
+            if options["mode"] == "online":
+                raise RuntimeError("API Request Failed: HTTP 522")
+            return real_init(**options)
+
+        self.assertEqual(self.exercise(init)["swanlab_mode"], "offline")
+        self.assertEqual(attempts, ["online", "offline"])
+
+    def test_jsonl_if_both_modes_fail(self):
+        self.assertEqual(self.exercise(RuntimeError("unavailable"))["swanlab_mode"], "jsonl")
+
+    def test_log_and_finish_failure(self):
+        run = Mock(mode="online", id="test", url="test")
+        run.log.side_effect = ConnectionError()
+        run.finish.side_effect = ConnectionError()
+        self.assertEqual(self.exercise([run])["swanlab_log_failed"], 1)
+        run.finish.assert_called_once()
+
+
+def main():
+    assert callbacks_map["rlmtc_monitor"] is TrainingMonitor
+    with (
+        TemporaryDirectory() as temp,
+        patch.dict(
+            os.environ,
+            {
+                "SWANLAB_MODE": "offline",
+                "SWANLAB_PROJECT_NAME": "RL-MTC",
+                "SWANLAB_EXPERIMENT_NAME": "offline-test",
+                "RLMTC_PROFILE": json.dumps({"profile": "sft-grpo-1x40", "gpus": 1}),
+            },
+        ),
+    ):
+        output = Path(temp)
+        args = TrainingArguments(
+            output_dir=temp, use_cpu=True, disable_tqdm=True, report_to="none"
+        )
+        trainer = Trainer(model=torch.nn.Linear(1, 1), args=args)
+        monitor = TrainingMonitor(args, trainer)
+        trainer.add_callback(monitor)
+        handler = trainer.callback_handler
+        state = trainer.state
+        state.is_world_process_zero = False
+        monitor.on_train_begin(args, state, trainer.control)
+        assert not (output / "profile.json").exists()
+        state.is_world_process_zero = True
+        state.max_steps = 50
+        state.global_step = 25
+        params = (args, state, trainer.control)
+        handler.on_init_end(*params)
+        assert not any(isinstance(c, PrinterCallbackNew) for c in handler.callbacks)
+        handler.on_train_begin(*params)
+        assert json.loads((output / "profile.json").read_text())["gpus"] == 1
+        assert monitor.run is not None and monitor.run.config["gpus"] == 1
+        assert monitor.run.config["max_steps"] == 50
+        state.global_step += 1
+        handler.on_log(
+            *params,
+            logs={
+                "loss": 0.00000123456789,
+                "reward": 0.625,
+                "num_turns": 1.25,
+                "tool/box_rate": 0.25,
+                "kl": 0.004,
+                "learning_rate": 5e-6,
+            },
+        )
+        handler.on_log(*params, logs={"train_runtime": 1.0})
+        handler.on_train_end(*params)
+        rows = (output / "logging.jsonl").read_text().splitlines()
+        assert len(rows) == 2 and json.loads(rows[0])["tool_rate"] == 0.25
+        summary = json.loads((output / "summary.json").read_text())
+        assert summary["reward"] == 0.625 and summary["global_step"] == 26
+        assert summary["loss"] == 0.00000123456789
+        assert summary["experiment_name"] == "offline-test"
+        assert summary["run_id"] == monitor.run.id
+        history = next((output / "swanlog").rglob("*.swanlab")).read_bytes()
+        assert b"train/reward" in history and b"train/tool_rate" in history
+        assert b"tool/box_rate" in history
+        print("Offline SwanLab history and summary OK")
+
+
+if __name__ == "__main__":
+    main()
