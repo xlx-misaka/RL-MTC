@@ -390,6 +390,12 @@ def test_build_import_no_side_effect():
         assert not (Path(tmp) / "data").exists()
 
 
+def _stub_module(name, **members):
+    module = types.ModuleType(name)
+    vars(module).update(members)
+    return module
+
+
 def _load_plugin_module():
     names = (
         "swift",
@@ -412,23 +418,18 @@ def _load_plugin_module():
             return plugin, {}
         except ImportError:
             restore = True
-            for name in names[:-2]:
-                sys.modules[name] = types.ModuleType(name)
-            sys.modules["swift.callbacks"].callbacks_map = {}
-            sys.modules["swift.rewards"].ORM = type("ORM", (), {})
-            sys.modules["swift.rewards"].orms = {}
-            sys.modules["swift.rollout"].MultiTurnScheduler = type(
-                "MultiTurnScheduler", (), {}
-            )
-            sys.modules["swift.rollout"].multi_turns = {}
-            sys.modules["swift.trainers.patcher"].PrinterCallbackNew = type(
-                "PrinterCallbackNew", (), {}
-            )
-            sys.modules["swift.trainers.patcher"].add_train_message = lambda *a, **k: None
-            sys.modules["swift.utils"].append_to_jsonl = lambda *a, **k: None
-            sys.modules["transformers"].TrainerCallback = type(
-                "TrainerCallback", (), {}
-            )
+            sys.modules.update({
+                "swift": _stub_module("swift"),
+                "swift.callbacks": _stub_module("swift.callbacks", callbacks_map={}),
+                "swift.rewards": _stub_module("swift.rewards", ORM=object, orms={}),
+                "swift.rollout": _stub_module("swift.rollout", MultiTurnScheduler=object, multi_turns={}),
+                "swift.trainers": _stub_module("swift.trainers"),
+                "swift.trainers.patcher": _stub_module(
+                    "swift.trainers.patcher", PrinterCallbackNew=object, add_train_message=lambda *a, **k: None,
+                ),
+                "swift.utils": _stub_module("swift.utils", append_to_jsonl=lambda *a, **k: None),
+                "transformers": _stub_module("transformers", TrainerCallback=object),
+            })
             sys.modules.pop("src.train.monitor", None)
             sys.modules.pop("src.train.refocus_plugin", None)
             import importlib
@@ -519,10 +520,6 @@ def test_merge_sft_cleanup_and_reuse():
         (folder / "model.safetensors").write_bytes(b"weights")
 
     calls = []
-    saved_mods = {name: sys.modules.get(name) for name in ("torch", "peft", "transformers")}
-    fake_torch = types.ModuleType("torch")
-    fake_torch.bfloat16 = "bf16"
-    fake_transformers = types.ModuleType("transformers")
 
     class _FakeBase:
         @classmethod
@@ -538,7 +535,7 @@ def test_merge_sft_cleanup_and_reuse():
         def save_pretrained(self, dest):
             return None
 
-    class _FakePeft:
+    class _FakePeft(_FakeBase):
         @classmethod
         def from_pretrained(cls, base, adapter):
             calls.append("peft")
@@ -550,16 +547,13 @@ def test_merge_sft_cleanup_and_reuse():
         def save_pretrained(self, dest, safe_serialization=True):
             _write_merged(dest)
 
-    fake_transformers.Qwen3VLForConditionalGeneration = _FakeBase
-    fake_transformers.AutoProcessor = _FakeProcessor
-    fake_peft = types.ModuleType("peft")
-    fake_peft.PeftModel = _FakePeft
-
-    try:
-        sys.modules["torch"] = fake_torch
-        sys.modules["peft"] = fake_peft
-        sys.modules["transformers"] = fake_transformers
-
+    with patch.dict(sys.modules, {
+        "torch": _stub_module("torch", bfloat16="bf16"),
+        "peft": _stub_module("peft", PeftModel=_FakePeft),
+        "transformers": _stub_module(
+            "transformers", Qwen3VLForConditionalGeneration=_FakeBase, AutoProcessor=_FakeProcessor,
+        ),
+    }):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             model = root / "model"
@@ -636,12 +630,6 @@ def test_merge_sft_cleanup_and_reuse():
                 pipeline("smoke", "48", model, root / "fallback", root, init_from_sft=sft_ckpt)
                 assert grpo_calls[-1] == ("grpo", root / "fallback/sft/merged")
                 assert merged_inventory(root / "fallback/sft/merged")
-    finally:
-        for name, mod in saved_mods.items():
-            if mod is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = mod
 
 
 def main():

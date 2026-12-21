@@ -3,6 +3,12 @@
 import hashlib
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING, TypeVar, cast
+
+if TYPE_CHECKING:
+    from torch.nn import Module
+
+_Model = TypeVar("_Model", bound="Module")
 
 LOCAL_KEYS = {
     "model",
@@ -160,6 +166,20 @@ def merged_ready(folder, expected):
         return marker == {**expected, "files": merged_inventory(folder)}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
+
+
+def merge_adapter(model: _Model, adapter: str | Path) -> _Model:
+    """PEFT delegates merge_and_unload to the active tuner at runtime."""
+    from peft import PeftModel
+
+    wrapped = PeftModel.from_pretrained(model, adapter)
+    merge = getattr(wrapped, "merge_and_unload", None)
+    if not callable(merge):
+        raise TypeError(f"Adapter does not support merging: {adapter}")
+    merged = merge()
+    if not isinstance(merged, type(model)):
+        raise TypeError(f"Unexpected merged model type: {type(merged).__name__}")
+    return cast(_Model, merged)
 
 
 def sft_weights(folder):

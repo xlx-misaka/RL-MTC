@@ -11,7 +11,7 @@ from pathlib import Path
 from PIL import Image
 
 from src.weights import PLANNER
-from src.train.checkpoint import adapter_profile, merged_ready, model_identity, sft_weights
+from src.train.checkpoint import adapter_profile, merge_adapter, merged_ready, model_identity, sft_weights
 from src.evaluation.state import completed, prepare
 from src.train.vtool import apply_edit, edited_prompt, parse, prompt, regions, reward
 
@@ -53,11 +53,13 @@ def resolve_base_and_sft(model_path, adapter):
     # unrelated base just because a directory with the right name exists.
     source = Path(profile["sft_checkpoint"])
     for sft in (root / "sft" / source.name, source):
-        if (sft / "adapter_config.json").is_file() and (sft / "adapter_model.safetensors").is_file():
-            if sft_weights(sft) == profile["sft_identity"]:
-                if model_identity(Path(model_path))["sha256"] != profile["base_model"]["sha256"]:
-                    raise ValueError("Wrong base model for SFT adapter")
-                return model_path, str(sft)
+        if not (sft / "adapter_config.json").is_file() or not (sft / "adapter_model.safetensors").is_file():
+            continue
+        if sft_weights(sft) != profile["sft_identity"]:
+            continue
+        if model_identity(Path(model_path))["sha256"] != profile["base_model"]["sha256"]:
+            raise ValueError("Wrong base model for SFT adapter")
+        return model_path, str(sft)
     raise ValueError(f"GRPO adapter {adapter} requires verified SFT merged weights or {source}.")
 
 
@@ -71,7 +73,7 @@ def load_generator(model_path, adapter, image_tokens, max_new_tokens, batch_size
         base_path, dtype=torch.bfloat16, device_map={"": 0}
     )
     if sft_adapter:
-        model = PeftModel.from_pretrained(model, sft_adapter).merge_and_unload()
+        model = merge_adapter(model, sft_adapter)
     if adapter:
         model = PeftModel.from_pretrained(model, adapter)
     model.eval()

@@ -66,6 +66,18 @@ class Profiles(TestCase):
                 launcher.main()
                 pipeline.assert_called_once()
 
+    def test_manual_resume_inherits_memory_tier(self):
+        with TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp) / "grpo/checkpoint-10"
+            checkpoint.mkdir(parents=True)
+            (checkpoint.parent / "profile.json").write_text('{"memory_tier":40}')
+            with (
+                patch.object(launcher, "pipeline") as start,
+                patch.object(sys, "argv", ["launch", "pilot", "--dry-run", "--resume", str(checkpoint)]),
+            ):
+                launcher.main()
+            self.assertEqual(start.call_args.args[1], "40")
+
     def test_dated_run_names_and_recovery(self):
         job = "c" * 32
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {"SWANLAB_EXPERIMENT_NAME": ""}):
@@ -386,19 +398,30 @@ class Profiles(TestCase):
                 with self.assertRaisesRegex(ValueError, "Choose"):
                     pipeline("smoke", "48", model, root / "bad", root, ckpt, init_from_sft=parent)
                 with patch.dict(CONFIG["sft"], learning_rate="3e-5"):
-                    pipeline("smoke", "48", model, root / "new", root, init_from_sft=parent)
+                    pipeline(
+                        "smoke", "48", model, root / "new", root, init_from_sft=parent,
+                        overrides=launcher.grpo_overrides("smoke", 8, 64),
+                    )
                 self.assertEqual([phase for phase, _ in calls], ["grpo"])
                 self.assertEqual(calls[0][1]["model"], root / "new/sft/merged")
                 self.assertNotIn("resume_from_checkpoint", calls[0][1])
                 imported = json.loads((root / "new/grpo/profile.json").read_text())
                 self.assertEqual(imported["sft_training"]["learning_rate"], "1e-5")
                 self.assertTrue(imported["init_from_sft"])
+                self.assertEqual(imported["sft_training"]["lora_rank"], 32)
+                self.assertEqual(imported["training"]["lora_rank"], 64)
+                self.assertEqual(imported["training"]["lora_alpha"], 128)
+                self.assertEqual(imported["training"]["per_device_train_batch_size"], "8")
+                self.assertEqual(imported["training"]["gradient_accumulation_steps"], 4)
+                self.assertEqual(imported["training"]["generation_batch_size"], 16)
                 new_mid = root / "new/grpo/checkpoint-2"
                 new_mid.mkdir()
                 (new_mid / "trainer_state.json").write_text('{"global_step":2,"max_steps":4}')
                 complete(new_mid)
                 pipeline("smoke", "48", model, root / "again", root, new_mid)
                 self.assertEqual(calls[-1][1]["resume_from_checkpoint"], new_mid)
+                self.assertEqual(calls[-1][1]["lora_rank"], 64)
+                self.assertEqual(calls[-1][1]["per_device_train_batch_size"], "8")
                 (parent / "adapter_model.safetensors").write_bytes(b"changed")
                 with self.assertRaisesRegex(ValueError, "sft_identity"):
                     pipeline("smoke", "48", model, root / "changed", root, new_mid)

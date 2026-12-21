@@ -189,7 +189,7 @@ def _run_checked(
             requested = signal is not None and signal.exists()
             if not requested and time.monotonic() < deadline:
                 continue
-            if requested:
+            if requested and signal is not None:
                 signal.unlink(missing_ok=True)
             deadline = time.monotonic() + commit_interval
             try:

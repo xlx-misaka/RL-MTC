@@ -24,7 +24,8 @@ def check_demos(data):
     held = table_validation(data)
     assert len(held) == 37
     assert not {r["images"][0] for r in held} & {r["images"][0] for r in pool.values()}
-    assert action(pool["table_train-332"])[0] != "keep"
+    choice = action(pool["table_train-332"])
+    assert choice is not None and choice[0] != "keep"
     assert pool["chart_train-11103"]["solution"] == "3836"
     assert pool["chart_train-5944"]["solution"] == "2018"
     assert not pool.keys() & {"chart_train-2894", "chart_train-9462", "chart_train-11985"}

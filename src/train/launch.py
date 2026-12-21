@@ -15,11 +15,13 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TypedDict
 
 from src.weights import PLANNER, check_planner_path
 from src.train.checkpoint import (
     fingerprint,
     latest_saved,
+    merge_adapter,
     merged_inventory,
     merged_ready,
     model_identity,
@@ -115,8 +117,8 @@ def plan(stage, tier, model, run, phase, examples=1000, *, micro_batch=None,
     check_planner_path(model)
     split, steps, save = CONFIG["stages"][stage]
     args = dict(CONFIG["base"], **CONFIG[phase])
-    micro = micro_batch or CONFIG["default_micro_batch"]
-    base_micro = micro
+    base_micro = micro_batch or CONFIG["default_micro_batch"]
+    micro = base_micro
     if phase == "grpo" and overrides:
         micro = overrides.get("grpo_micro_batch", micro)
         steps = overrides.get("pilot_steps", steps)
@@ -273,7 +275,6 @@ def merge_sft(base_model, adapter, target, expected):
     if target.exists() and not _is_merge_dir(target):
         raise ValueError(f"Refusing to overwrite non-merge directory: {target}")
     import torch
-    from peft import PeftModel
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
     print(f"[MERGE] {adapter} -> {target}", flush=True)
@@ -283,7 +284,7 @@ def merge_sft(base_model, adapter, target, expected):
         base = Qwen3VLForConditionalGeneration.from_pretrained(
             base_model, dtype=torch.bfloat16, device_map="cpu"
         )
-        merged = PeftModel.from_pretrained(base, adapter).merge_and_unload()
+        merged = merge_adapter(base, adapter)
         merged.save_pretrained(tmp, safe_serialization=True)
         AutoProcessor.from_pretrained(base_model).save_pretrained(tmp)
         gen_cfg = Path(base_model) / "generation_config.json"
@@ -430,14 +431,21 @@ def filter_grpo(prepared, data, manifest, expected_digest, multiple):
     return len(lines), padding
 
 
-def batch_options(profile, micro_batch, isolate_sft, resample, overrides=None):
+class BatchOptions(TypedDict):
+    micro_batch: int
+    overrides: dict[str, int]
+    isolate_sft: bool
+    resample: bool
+
+
+def batch_options(profile, micro_batch, isolate_sft, resample, overrides=None) -> BatchOptions:
     saved = profile.get("base_micro_batch") or profile.get("training", {}).get("per_device_train_batch_size")
     previous = profile.get("grpo_overrides", {})
     if saved and any(previous.get(k) != v for k, v in (overrides or {}).items()):
         raise ValueError("Resume mismatch: GRPO options. Use --init-from-sft for a new experiment.")
     if saved and micro_batch and int(saved) != micro_batch:
         raise ValueError("Resume mismatch: per_device_train_batch_size")
-    return dict(
+    return BatchOptions(
         micro_batch=micro_batch or int(saved or CONFIG["default_micro_batch"]),
         overrides=previous or overrides or {},
         isolate_sft=isolate_sft or profile.get("isolate_sft", False),
@@ -494,7 +502,8 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
     if phase == "grpo" and profile.get("init_from_sft"):
         init_from_sft = Path(profile["sft_checkpoint"])
     imported = None
-    if init_from_sft:
+    import_identity = None
+    if init_from_sft is not None:
         imported = json.loads((init_from_sft.parent / "profile.json").read_bytes())
         if imported.get("phase") != "sft" or init_from_sft.name != f"checkpoint-{imported['steps']}":
             raise ValueError("--init-from-sft requires a completed SFT checkpoint")
@@ -526,7 +535,7 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
             if not imported or imported.get("table_val_sha256") == holdout:
                 identity["table_val_sha256"] = holdout
         if isolate_sft:
-            source = init_from_sft.parent.parent / "prepared" if imported else prepared
+            source = init_from_sft.parent.parent / "prepared" if init_from_sft is not None else prepared
             groups = CONFIG["grpo"]["effective_batch_size"] // CONFIG["grpo"]["num_generations"]
             size, padding = filter_grpo(
                 prepared, data, source / "manifest.jsonl", identity["demo_sha256"],
@@ -562,7 +571,7 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
                 merged = parent.parent / "merged"
             else:
                 sft["resume_from_checkpoint"] = resume
-    if imported:
+    if init_from_sft is not None:
         parent = init_from_sft
         if phase != "grpo":
             candidate = parent.parent / "merged"
@@ -577,7 +586,7 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
         gm.update(
             sft_checkpoint=str(parent),
             sft_merged=str(merged),
-            sft_identity=import_identity if imported else adapter_identity(parent, sm["steps"]),
+            sft_identity=import_identity or adapter_identity(parent, sm["steps"]),
         )
     # Use the merged SFT model as both GRPO policy base and KL reference (step-0 KL=0).
     if phase == "grpo":
@@ -637,21 +646,24 @@ def main():
         available = "48" if cli.dry_run else tier_for(detect(gpu))
         base = ROOT / "outputs" / cli.stage
         job = "" if cli.dry_run else os.getenv("RLMTC_JOB_ID", "")
+        previous = {}
         if job:
             saved, profile = latest_saved(base, job)
-            if saved:
+            if saved and profile is not None:
+                previous = profile
                 print(f"[AUTO ] Found {saved}", flush=True)
                 if profile["phase"] == "grpo" and saved.name == f"checkpoint-{profile['steps']}":
                     print("[DONE ] Final GRPO checkpoint already saved", flush=True)
                     return
                 cli.resume = saved
                 cli.init_from_sft = None
-                if cli.memory == "auto":
-                    cli.memory = str(profile["memory_tier"])
+        if cli.resume and not previous:
+            previous = json.loads((cli.resume.parent / "profile.json").read_bytes())
+        if cli.memory == "auto" and previous:
+            cli.memory = str(previous["memory_tier"])
         tier = available if cli.memory == "auto" else cli.memory
         if int(tier) > int(available):
             raise ValueError(f"GPU only supports the {available} GB profile")
-        previous = json.loads((cli.resume.parent / "profile.json").read_bytes()) if cli.resume else {}
         options = batch_options(previous, cli.micro_batch, cli.isolate_sft, cli.resample, overrides)
         if cli.dry_run:
             run = base / "preview"

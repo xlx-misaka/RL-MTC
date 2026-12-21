@@ -6,17 +6,22 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
 import swanlab
 
 import torch
 from swift.callbacks import callbacks_map
 from swift.trainers.patcher import PrinterCallbackNew
-from transformers import Trainer, TrainingArguments
+from transformers import Trainer, TrainerControl, TrainerState, TrainingArguments
 
 from src.train.checkpoint import RESUME_FILES, latest_saved
 from src.train.refocus_plugin import ReFocusReward, TrainingMonitor
+
+
+def callback_inputs(output, max_steps=1):
+    args = TrainingArguments(output_dir=str(output), use_cpu=True, disable_tqdm=True, report_to="none")
+    return args, TrainerState(max_steps=max_steps, is_world_process_zero=True), TrainerControl()
 
 
 class TrackingFailures(TestCase):
@@ -25,12 +30,11 @@ class TrackingFailures(TestCase):
             os.environ, {"SWANLAB_MODE": "online", "RLMTC_PROFILE": "{}"}
         ), patch("swanlab.init", side_effect=init):
             monitor = TrainingMonitor(None, SimpleNamespace())
-            args = SimpleNamespace(output_dir=tmp)
-            state = SimpleNamespace(is_world_process_zero=True, global_step=0, max_steps=1)
-            monitor.on_train_begin(args, state, None, model=torch.nn.Linear(1, 1))
+            args, state, control = callback_inputs(tmp)
+            monitor.on_train_begin(args, state, control, model=torch.nn.Linear(1, 1))
             state.global_step = 1
-            monitor.on_log(args, state, None, logs={"loss": 0.125})
-            monitor.on_train_end(args, state, None)
+            monitor.on_log(args, state, control, logs={"loss": 0.125})
+            monitor.on_train_end(args, state, control)
             self.assertEqual(json.loads((Path(tmp) / "logging.jsonl").read_text())["loss"], 0.125)
             summary = json.loads((Path(tmp) / "summary.json").read_text())
             self.assertEqual(summary["global_step"], 1)
@@ -43,24 +47,38 @@ class TrackingFailures(TestCase):
             return summary
 
     def test_bounded_resampling(self):
+        from swift.rl_core.data import GRPOSample
         from swift.rlhf_trainers.grpo_trainer import GRPOTrainer
+
+        def samples(answers):
+            return [GRPOSample(messages=[{"role": "assistant", "content": a}]) for a in answers]
+
+        def answers_of(batch):
+            return [sample.messages[-1]["content"] for sample in batch]
+
         for first, retry, expected, generated in (
             (["1", "0"], [], ["1", "0"], 1),
             (["1", "1"], ["1", "0"], ["1", "0"], 2),
             (["1", "1"], ["0", "0"], ["1", "1"], 2),
         ):
             scorer = ReFocusReward()
-            trainer = SimpleNamespace(
-                accelerator=SimpleNamespace(num_processes=1, is_main_process=True),
-                args=SimpleNamespace(generation_batch_size=2, report_to=[]),
-                num_generations=2, max_resample_times=1, reward_funcs=[scorer], dynamic_sample=True,
-                model=SimpleNamespace(training=True), dynamic_resample_iterator=iter([retry]),
-                _rollout_samples=lambda x: x,
-                _compute_rewards_per_func=lambda x: scorer(x, ["1", "1"]),
+            trainer = create_autospec(GRPOTrainer, instance=True)
+            trainer.accelerator = SimpleNamespace(num_processes=1, is_main_process=True)
+            trainer.args = SimpleNamespace(generation_batch_size=2, report_to=[])
+            trainer.num_generations = 2
+            trainer.max_resample_times = 1
+            trainer.reward_funcs = [scorer]
+            trainer.dynamic_sample = True
+            trainer.model = SimpleNamespace(training=True)
+            trainer.dynamic_resample_iterator = iter([samples(retry)])
+            trainer._rollout_samples.side_effect = lambda batch: batch
+            trainer._compute_rewards_per_func.side_effect = (
+                lambda batch, fn=scorer: torch.tensor(fn(answers_of(batch), ["1", "1"]))
             )
             scorer.install_resampling(trainer)
-            self.assertEqual(GRPOTrainer._score_completions(trainer, first), expected)
-            self.assertEqual(trainer._rewards_per_func, list(map(float, expected)))
+            selected = GRPOTrainer._score_completions(trainer, samples(first))
+            self.assertEqual(answers_of(selected), expected)
+            self.assertEqual(trainer._rewards_per_func.tolist(), list(map(float, expected)))
             metrics = scorer.pop_tool_metrics(None)
             self.assertEqual(metrics["group/generated_count"], generated)
             self.assertEqual(metrics["group/count"], 1)
@@ -83,9 +101,8 @@ class TrackingFailures(TestCase):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {"SWANLAB_MODE": "disabled"}):
             scorer = ReFocusReward()
             monitor = TrainingMonitor(None, SimpleNamespace(reward_funcs=[scorer], accelerator=None))
-            args = SimpleNamespace(output_dir=tmp)
-            state = SimpleNamespace(is_world_process_zero=True, global_step=0, max_steps=2)
-            monitor.on_train_begin(args, state, None, model=torch.nn.Linear(1, 1))
+            args, state, control = callback_inputs(tmp, 3)
+            monitor.on_train_begin(args, state, control, model=torch.nn.Linear(1, 1))
             edit = {
                 "action": "box",
                 "region_ids": ["X1"],
@@ -95,11 +112,11 @@ class TrackingFailures(TestCase):
             for step, answers in enumerate((["1", "0"], ["1", "1"]), 1):
                 scorer(answers, ["1", "1"], rollout_infos=[{}, edit], record_id=["a", "a"])
                 state.global_step = step
-                monitor.on_log(args, state, None, logs={"loss": 0.1})
+                monitor.on_log(args, state, control, logs={"loss": 0.1})
             scorer(["1", '{"to'], ["1", "1"], rollout_infos=[{}, {}], record_id=["b", "b"])
             state.global_step = 3
-            monitor.on_log(args, state, None, logs={"loss": 0.1})
-            monitor.on_train_end(args, state, None)
+            monitor.on_log(args, state, control, logs={"loss": 0.1})
+            monitor.on_train_end(args, state, control)
             groups = [json.loads(line) for line in (Path(tmp) / "trajectories.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertEqual([g["step"] for g in groups], [1, 2, 3])
             self.assertEqual(groups[0]["samples"][1]["ids"], ["X1"])
@@ -107,21 +124,20 @@ class TrackingFailures(TestCase):
                 groups[0]["samples"][1]["first_turn"], '{"tool":"box","ids":["X1"]}'
             )
             self.assertEqual(groups[2]["samples"][1]["action"], "invalid")
-            self.assertAlmostEqual(monitor.summary["overall_effective_rate"], 2 / 3)
+            self.assertAlmostEqual(float(monitor.summary["overall_effective_rate"]), 2 / 3)
             self.assertEqual(monitor.summary["group/zero_signal_steps"], 1)
             self.assertEqual(monitor.summary["generated_groups"], 3)
-            self.assertGreater(monitor.summary["group/generated_per_hour"], 0)
+            self.assertGreater(float(monitor.summary["group/generated_per_hour"]), 0)
             self.assertEqual(monitor.summary["overall_paired_gain"], -0.5)
             self.assertFalse(scorer.groups)
 
     def test_on_log_handles_none_reward_funcs(self):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {"SWANLAB_MODE": "disabled"}):
             monitor = TrainingMonitor(None, SimpleNamespace(reward_funcs=None))
-            args = SimpleNamespace(output_dir=tmp)
-            state = SimpleNamespace(is_world_process_zero=True, global_step=0, max_steps=1)
-            monitor.on_train_begin(args, state, None, model=torch.nn.Linear(1, 1))
+            args, state, control = callback_inputs(tmp)
+            monitor.on_train_begin(args, state, control, model=torch.nn.Linear(1, 1))
             state.global_step = 1
-            monitor.on_log(args, state, None, logs={"loss": 0.25})
+            monitor.on_log(args, state, control, logs={"loss": 0.25})
             self.assertEqual(monitor.summary["loss"], 0.25)
 
     def test_save_notifies_volume(self):
@@ -139,9 +155,10 @@ class TrackingFailures(TestCase):
             for name in RESUME_FILES:
                 (folder / name).write_bytes(b"ok")
             (folder / "trainer_state.json").write_text('{"global_step":32,"max_steps":63}')
-            state = SimpleNamespace(is_world_process_zero=True, global_step=32)
+            args, state, control = callback_inputs(folder.parent, 63)
+            state.global_step = 32
             with patch.dict(os.environ, {"RLMTC_JOB_ID": job, "RLMTC_COMMIT_FILE": str(signal)}):
-                monitor.on_save(None, state, None)
+                monitor.on_save(args, state, control)
             self.assertTrue(signal.exists())
             self.assertEqual(latest_saved(base, job)[0], folder)
 

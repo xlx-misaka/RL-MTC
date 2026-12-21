@@ -70,7 +70,9 @@ class TrainingMonitor(TrainerCallback):
             "start_step": self.start_step,
             "max_steps": state.max_steps,
         }
-        self.summary["experiment_name"] = os.getenv("SWANLAB_EXPERIMENT_NAME") or self.output.name
+        name = os.getenv("SWANLAB_EXPERIMENT_NAME") or self.output.name
+        project = os.getenv("SWANLAB_PROJECT_NAME", "RL-MTC")
+        self.summary["experiment_name"] = name
         self.summary["run_name"] = self.output.parent.name
         self.gpu_bytes = 0
         if profile.get("gpus") == 1:
@@ -122,20 +124,15 @@ class TrainingMonitor(TrainerCallback):
                     git=False, runtime=False, requirements=False
                 ),
             )
-            name = self.summary["experiment_name"]
-            options = dict(
-                project=os.environ.get("SWANLAB_PROJECT_NAME", "RL-MTC"),
-                name=name,
-                log_dir=str(self.output.resolve() / "swanlog"),
-                on_online_error="offline",
-                config=config,
-                settings=settings,
-            )
             # The SDK handles transient failures. Some gateway errors arrive
             # as unclassified RuntimeErrors, so explicitly retry offline too.
             for attempt in (("online", "offline") if mode == "online" else ("offline",)):
                 try:
-                    self.run = swanlab.init(mode=attempt, **options)
+                    self.run = swanlab.init(
+                        mode=attempt, project=project, name=name, config=config,
+                        log_dir=str(self.output.resolve() / "swanlog"),
+                        on_online_error="offline", settings=settings,
+                    )
                     break
                 except Exception as exc:
                     emit("WARN", f"SwanLab {attempt} init failed ({type(exc).__name__})")
@@ -143,7 +140,7 @@ class TrainingMonitor(TrainerCallback):
             self.summary["swanlab_mode"] = self.run.mode
             self.summary["run_id"] = self.run.id
             self.summary["swanlab_dir"] = str(self.run.dir)
-            self.summary["swanlab_project"] = options["project"]
+            self.summary["swanlab_project"] = project
             if self.run.mode == "offline":
                 if mode == "online":
                     emit("WARN", "SwanLab unavailable, continuing offline")
