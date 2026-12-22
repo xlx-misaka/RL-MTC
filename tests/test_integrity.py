@@ -228,6 +228,43 @@ class Integrity(TestCase):
                     ValueError, "holdout", validate, run, root, root, split="table_val"
                 )
 
+    def test_validate_from_base_run(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = root / "grpo"
+            step = run / "checkpoint-10"
+            step.mkdir(parents=True)
+            (step / "trainer_state.json").write_text('{"global_step":10,"max_steps":30}')
+            (step / "adapter_config.json").write_text("{}")
+            (step / "adapter_model.safetensors").write_bytes(b"grpo")
+            (run / "profile.json").write_text(
+                json.dumps(dict(stage="pilot", phase="grpo", from_base=True, image_tokens=768))
+            )
+            (root / "chart_val.jsonl").write_text('{"id":"a"}\n{"id":"b"}')
+
+            def generate(cmd, check):
+                path = Path(cmd[cmd.index("--out") + 1])
+                rows = [
+                    dict(
+                        id=i,
+                        image=i,
+                        solution="x",
+                        source="chart",
+                        tool=None,
+                        correct=int(path.stem == "10" and i == "a"),
+                    )
+                    for i in "ab"
+                ]
+                path.write_text("\n".join(map(json.dumps, rows)))
+
+            with patch("rlmtc.eval.validate.subprocess.run", side_effect=generate):
+                report = validate(run, root, root)
+            self.assertEqual([s["phase"] for s in report["scores"]], ["base", "grpo"])
+            self.assertEqual(report["best"]["phase"], "grpo")
+            self.assertEqual(report["scores"][-1]["vs_base"]["gained"], 1)
+            self.assertEqual(report["scores"][-1]["vs_base"]["lost"], 0)
+            self.assertEqual(report["recommended"]["phase"], "base")
+
     def test_validate(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

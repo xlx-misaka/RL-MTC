@@ -1,8 +1,9 @@
-"""Visual tool protocol v2, editing primitives, answer scoring, and holdout checks.
+"""Visual tool protocol v2.1, editing primitives, answer scoring, and holdout checks.
 
 No Python code or local paths are accepted from model output.
-Protocol v2 allows tables to combine row (R) and column (C) labels for 'box'
-and 'highlight' while keeping 'keep' and chart edits single-axis.
+Protocol v2.1 allows tables to combine row (R) and column (C) labels for 'box'
+and 'highlight', deduplicates repeated IDs preserving order, and caps 'keep' at
+8 unique regions and 'box'/'highlight' at 20 unique regions.
 """
 
 from __future__ import annotations
@@ -29,17 +30,19 @@ TOOL_RULE = """You are a visual inspection planner. You may answer directly or m
 When to edit:
 - Use "keep" to mask distracting bars/rows/columns on one axis when only a few specific items are needed.
 - Use "highlight" to tint target bars/rows/columns when comparing several items while keeping axis context visible.
-- Use "box" to outline 1 to 3 exact target items for careful reading.
+- Use "box" to outline target items for careful reading.
 - If the image is already simple and clear, skip editing and answer directly.
 
 Output format:
 - To edit, return ONLY a JSON object with keys "tool" and "ids", e.g. {"tool":"keep","ids":["X2","X5"]}.
   "tool" must be one of "box", "highlight", or "keep".
-  "ids" must list 1 to 8 unique region labels (same axis for charts and for "keep"; tables may combine row R and column C for "box" or "highlight").
+  "ids" must list valid region labels from Regions (1 to 8 for "keep"; 1 to 20 for "box" or "highlight"; same axis for charts and for "keep"; tables may combine row R and column C for "box" or "highlight").
 - To answer directly, you may reason briefly, then put the final short answer in <answer>...</answer>.
 """
 
 VALID_TOOLS = ("highlight", "keep", "box")
+MAX_KEEP_REGIONS = 8
+MAX_EDIT_REGIONS = 20
 
 _TOOL_KEY_RE = re.compile(
     r"""(?ix)
@@ -158,18 +161,20 @@ def _validate_call(
     ):
         return None
     ids = candidate["ids"]
-    if not isinstance(ids, list) or not 1 <= len(ids) <= 8:
+    if not isinstance(ids, list) or not ids:
         return None
     if not all(type(key) is str and key in boxes for key in ids):
         return None
-    if len(set(ids)) != len(ids):
+    deduped = list(dict.fromkeys(ids))
+    limit = MAX_KEEP_REGIONS if candidate["tool"] == "keep" else MAX_EDIT_REGIONS
+    if not 1 <= len(deduped) <= limit:
         return None
-    axes = {key[0] for key in ids}
+    axes = {key[0] for key in deduped}
     if len(axes) > 1:
-        # Protocol v2: allow combining table rows (R) and columns (C) for non-masking edits.
+        # Protocol v2.1: allow combining table rows (R) and columns (C) for non-masking edits.
         if candidate["tool"] not in ("box", "highlight") or axes != {"R", "C"}:
             return None
-    return candidate
+    return {"tool": candidate["tool"], "ids": deduped}
 
 
 def parse(text: str | None, boxes: dict[str, list[Any]]) -> dict[str, Any] | None:

@@ -22,9 +22,10 @@ PLUGIN_PATH = Path(__file__).with_name("plugin.py")
 class BatchOptions(TypedDict):
     micro_batch: int
     engine: str
-    overrides: dict[str, int]
+    overrides: dict[str, int | str]
     isolate_sft: bool
     resample: bool
+    from_base: bool
 
 
 def resolve_engine(
@@ -111,18 +112,41 @@ def grpo_overrides(
     grpo_micro_batch: int = 0,
     grpo_rank: int = 0,
     pilot_steps: int = 0,
-) -> dict[str, int]:
+    grpo_lr: str = "",
+    grpo_beta: str = "",
+) -> dict[str, int | str]:
     choices = {
         "grpo_micro_batch": (grpo_micro_batch, (1, 2, 4, 8)),
         "grpo_rank": (grpo_rank, (32, 64)),
-        "pilot_steps": (pilot_steps, (50, 100)),
+        "pilot_steps": (pilot_steps, (30, 50, 100)),
     }
     if pilot_steps and stage != "pilot":
         raise ValueError("--pilot-steps requires pilot")
     for key, (value, allowed) in choices.items():
         if value and value not in allowed:
             raise ValueError(f"--{key.replace('_', '-')} must be one of {allowed}")
-    return {key: value for key, (value, _) in choices.items() if value}
+    result: dict[str, int | str] = {
+        key: value for key, (value, _) in choices.items() if value
+    }
+    lr_text = str(grpo_lr).strip()
+    if lr_text:
+        try:
+            lr_val = float(lr_text)
+        except ValueError as exc:
+            raise ValueError("--grpo-lr must be a valid finite number in (0, 1e-3]") from exc
+        if not (math.isfinite(lr_val) and 0 < lr_val <= 1e-3):
+            raise ValueError("--grpo-lr must be finite and in (0, 1e-3]")
+        result["grpo_lr"] = lr_text
+    beta_text = str(grpo_beta).strip()
+    if beta_text:
+        try:
+            beta_val = float(beta_text)
+        except ValueError as exc:
+            raise ValueError("--grpo-beta must be a valid finite number in [0, 1]") from exc
+        if not (math.isfinite(beta_val) and 0.0 <= beta_val <= 1.0):
+            raise ValueError("--grpo-beta must be finite and in [0, 1]")
+        result["grpo_beta"] = beta_text
+    return result
 
 
 def generation_batch(micro: int, resample: bool) -> int:
@@ -141,7 +165,7 @@ def build_plan(
     micro_batch: int | None = None,
     resample: bool = False,
     isolated_size: int | None = None,
-    overrides: dict[str, int] | None = None,
+    overrides: dict[str, int | str] | None = None,
     engine: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     from rlmtc.train.checkpoint import record_settings
@@ -160,11 +184,15 @@ def build_plan(
     base_micro = micro_batch or CONFIG["default_micro_batch"]
     micro = base_micro
     if phase == "grpo" and overrides:
-        micro = overrides.get("grpo_micro_batch", micro)
-        steps = overrides.get("pilot_steps", steps)
+        micro = int(overrides.get("grpo_micro_batch", micro))
+        steps = int(overrides.get("pilot_steps", steps))
         if "grpo_rank" in overrides:
-            rank = overrides["grpo_rank"]
+            rank = int(overrides["grpo_rank"])
             args.update(lora_rank=rank, lora_alpha=2 * rank)
+        if "grpo_lr" in overrides:
+            args["learning_rate"] = str(overrides["grpo_lr"])
+        if "grpo_beta" in overrides:
+            args["beta"] = str(overrides["grpo_beta"])
     effective_batch = args.pop("effective_batch_size")
     if phase == "grpo" and stage == "smoke":
         effective_batch = 32
@@ -251,6 +279,8 @@ def prepare_data(
     split: str,
     smoke: bool,
     imported_examples: int | None = None,
+    *,
+    skip_sft: bool = False,
 ) -> int:
     """Resolve portable image paths into a run-local prepared directory."""
     data_dir = data_dir.resolve()
@@ -283,6 +313,8 @@ def prepare_data(
             print(localize(record), file=dst)
     if len(seen) != (31 if smoke else 4920):
         raise ValueError(f"Unexpected GRPO row count: {len(seen)}")
+    if skip_sft:
+        return 0
     if imported_examples:
         return imported_examples
 
@@ -350,8 +382,9 @@ def batch_options(
     micro_batch: int | None,
     isolate_sft: bool,
     resample: bool,
-    overrides: dict[str, int] | None = None,
+    overrides: dict[str, int | str] | None = None,
     engine: str | None = None,
+    from_base: bool = False,
 ) -> BatchOptions:
     saved = profile.get("base_micro_batch") or profile.get("training", {}).get(
         "per_device_train_batch_size"
@@ -361,10 +394,14 @@ def batch_options(
         raise ValueError("Resume mismatch: GRPO options. Use --init-from-sft for a new experiment.")
     if saved and micro_batch and int(saved) != micro_batch:
         raise ValueError("Resume mismatch: per_device_train_batch_size")
+    saved_from_base = bool(profile.get("from_base", False))
+    if ("from_base" in profile or "phase" in profile) and from_base and not saved_from_base:
+        raise ValueError("Resume mismatch: from_base")
     return BatchOptions(
         engine=resolve_engine(engine, profile),
         micro_batch=micro_batch or int(saved or CONFIG["default_micro_batch"]),
         overrides=previous or overrides or {},
         isolate_sft=isolate_sft or profile.get("isolate_sft", False),
         resample=resample or profile.get("resample", False),
+        from_base=from_base or saved_from_base,
     )

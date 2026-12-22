@@ -240,6 +240,27 @@ class ModalAppHelpers(TestCase):
                 runtime.return_value.spawn.call_args.kwargs["overrides"],
                 {"grpo_micro_batch": 8, "grpo_rank": 64, "pilot_steps": 100},
             )
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                self.mod.main(task="train", stage="pilot", from_base=True, isolate_sft=True)
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                self.mod.main(
+                    task="train", stage="pilot", from_base=True, init_from_sft="/vol/sft/ckpt"
+                )
+            self.mod.main(
+                task="train",
+                stage="pilot",
+                from_base=True,
+                resample=True,
+                pilot_steps=30,
+                grpo_lr="1e-5",
+                grpo_beta="0.001",
+            )
+            kwargs = runtime.return_value.spawn.call_args.kwargs
+            self.assertTrue(kwargs["from_base"] and kwargs["resample"])
+            self.assertEqual(
+                kwargs["overrides"],
+                {"pilot_steps": 30, "grpo_lr": "1e-5", "grpo_beta": "0.001"},
+            )
 
     def test_eval_routing(self):
         with patch.object(self.mod, "_with_runtime") as runtime:

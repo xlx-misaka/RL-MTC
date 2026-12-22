@@ -91,16 +91,22 @@ def validate(
     output_dir = run_dir / "validation" / f"{split}-{limit or 'all'}{suffix}"
     output_dir.mkdir(parents=True, exist_ok=True)
     candidates: list[tuple[str, int | None, Path | None]] = []
-    if profile.get("phase") == "grpo":
-        sft = Path(profile["sft_checkpoint"])
-        local = run_dir.parent / "sft" / sft.name
-        if not sft.exists():
-            sft = local
-        if not (sft / "adapter_model.safetensors").is_file():
-            raise ValueError(f"Missing SFT baseline: {sft}")
-        if profile.get("sft_identity") and sft_weights(sft) != profile["sft_identity"]:
-            raise ValueError("SFT baseline differs from GRPO parent")
-        candidates.extend([("base", None, None), ("sft", None, sft)])
+    from_base = bool(profile.get("phase") == "grpo" and profile.get("from_base"))
+    if from_base:
+        candidates.append(("base", None, None))
+        baseline_phase, baseline_key, baseline_name = "base", "vs_base", "base.jsonl"
+    else:
+        baseline_phase, baseline_key, baseline_name = "sft", "vs_sft", "sft.jsonl"
+        if profile.get("phase") == "grpo":
+            sft = Path(profile["sft_checkpoint"])
+            local = run_dir.parent / "sft" / sft.name
+            if not sft.exists():
+                sft = local
+            if not (sft / "adapter_model.safetensors").is_file():
+                raise ValueError(f"Missing SFT baseline: {sft}")
+            if profile.get("sft_identity") and sft_weights(sft) != profile["sft_identity"]:
+                raise ValueError("SFT baseline differs from GRPO parent")
+            candidates.extend([("base", None, None), ("sft", None, sft)])
     candidates.extend(
         (profile.get("phase", "grpo"), step, path) for step, path in available
     )
@@ -155,16 +161,16 @@ def validate(
                 for key in sorted({row["source"] for row in rows if "source" in row})
             },
         }
-        if phase == "sft" and step is None:
+        if phase == baseline_phase and step is None:
             baseline = rows
         if baseline is not None and phase == "grpo":
-            score["vs_sft"] = compare(output_dir / "sft.jsonl", path, limit=prefix or None)
+            score[baseline_key] = compare(output_dir / baseline_name, path, limit=prefix or None)
             pairs = [(a["correct"], b["correct"]) for a, b in zip(baseline, rows, strict=True)]
-            score["vs_sft"].update(gained=pairs.count((0, 1)), lost=pairs.count((1, 0)))
+            score[baseline_key].update(gained=pairs.count((0, 1)), lost=pairs.count((1, 0)))
         scores.append(score)
     best = max(scores, key=lambda row: row["accuracy"])
     recommended = best
-    if "vs_sft" in best and best["vs_sft"]["ci95_pp"][0] <= 0:
+    if baseline_key in best and best[baseline_key]["ci95_pp"][0] <= 0:
         recommended = max(
             (item for item in scores if item["step"] is None),
             key=lambda item: item["accuracy"],
@@ -187,7 +193,10 @@ def validate(
         f"| tool_rate={best['tool_rate']:.2%} | n={len(ids)}"
     )
     if recommended is not best:
-        print(f"[KEEP ] GRPO gain over SFT is uncertain. Retain {recommended['path']}.")
+        print(
+            f"[KEEP ] GRPO gain over {baseline_phase.upper()} is uncertain. "
+            f"Retain {recommended['path']}."
+        )
     return report
 
 

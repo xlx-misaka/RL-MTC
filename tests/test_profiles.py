@@ -279,6 +279,53 @@ class Profiles(TestCase):
         retry, _ = planner.build_plan("pilot", "40", PLANNER, Path("out"), "grpo", resample=True, overrides=overrides)
         self.assertEqual(retry["generation_batch_size"], 8)
 
+    def test_from_base_and_grpo_lr_beta_overrides(self):
+        overrides = planner.grpo_overrides("pilot", pilot_steps=30, grpo_lr="1e-5", grpo_beta="0.001")
+        args, meta = planner.build_plan("pilot", "40", PLANNER, Path("out"), "grpo", overrides=overrides)
+        self.assertEqual(meta["steps"], 30)
+        self.assertEqual(args["learning_rate"], "1e-5")
+        self.assertEqual(args["beta"], "0.001")
+        for bad in (
+            {"grpo_lr": "0"},
+            {"grpo_lr": "-1e-5"},
+            {"grpo_lr": "1e-2"},
+            {"grpo_lr": "nan"},
+            {"grpo_beta": "-0.1"},
+            {"grpo_beta": "1.5"},
+            {"grpo_beta": "inf"},
+        ):
+            with self.assertRaises(ValueError):
+                planner.grpo_overrides("pilot", **bad)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = root / "model"
+            model.mkdir()
+            (model / "config.json").write_text(
+                '{"model_type":"qwen3_vl","text_config":{"hidden_size":2560,"num_hidden_layers":36}}'
+            )
+            (model / "model.safetensors").touch()
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                runner.run_pipeline("pilot", "40", model, root / "bad", root, isolate_sft=True, from_base=True)
+            with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                runner.run_pipeline(
+                    "pilot", "40", model, root / "bad", root, init_from_sft=root / "sft", from_base=True
+                )
+            with patch("rlmtc.train.runner.launch_phase") as launch:
+                runner.run_pipeline(
+                    "pilot", "40", model, root / "r1zero", root,
+                    preview=True, resample=True, overrides=overrides, from_base=True,
+                )
+                launch.assert_called_once()
+                phase, launch_args, launch_meta, preview = launch.call_args.args
+                self.assertEqual((phase, preview), ("grpo", True))
+                self.assertEqual(launch_args["model"], model)
+                self.assertEqual(launch_args["max_steps"], 30)
+                self.assertEqual(launch_args["learning_rate"], "1e-5")
+                self.assertEqual(launch_args["beta"], "0.001")
+                self.assertTrue(launch_meta["from_base"])
+                self.assertIsNone(launch_meta["sft_checkpoint"])
+                self.assertIsNone(launch_meta["sft_training"])
+
     def test_swanlab_names(self):
         cfg = planner.CONFIG
         for stage, tier, phase in product(cfg["stages"], cfg["hardware"], ("sft", "grpo")):

@@ -301,8 +301,9 @@ def train_job(
     init_from_sft: str = "",
     isolate_sft: bool = False,
     resample: bool = False,
+    from_base: bool = False,
     micro_batch: int = 0,
-    overrides: dict[str, int] | None = None,
+    overrides: dict[str, int | str] | None = None,
     swanlab_mode: str = "offline",
     swanlab_project: str = "RL-MTC",
     swanlab_name: str = "",
@@ -330,6 +331,8 @@ def train_job(
     if resume_from:
         env["RESUME_FROM"] = resume_from
     cmd = build_train_cmd(stage, model, memory=memory, engine=engine)
+    if from_base:
+        cmd.append("--from-base")
     if isolate_sft:
         cmd.append("--isolate-sft")
     if micro_batch:
@@ -451,10 +454,13 @@ def main(
     init_from_sft: str = "",
     isolate_sft: bool = False,
     resample: bool = False,
+    from_base: bool = False,
     micro_batch: int = 0,
     grpo_micro_batch: int = 0,
     grpo_rank: int = 0,
     pilot_steps: int = 0,
+    grpo_lr: str = "",
+    grpo_beta: str = "",
     adapter: str = "",
     run_dir: str = "",
     interval: int = 0,
@@ -489,6 +495,8 @@ def main(
     elif task == "train":
         if resume_from and init_from_sft:
             raise ValueError("Choose --resume-from or --init-from-sft")
+        if from_base and (init_from_sft or isolate_sft):
+            raise ValueError("--from-base cannot be combined with --init-from-sft or --isolate-sft")
         if resume_from and engine:
             raise ValueError("Resume inherits the checkpoint engine; omit --engine")
         if stage not in TRAINING_CONFIG["stages"]:
@@ -503,7 +511,9 @@ def main(
             raise ValueError("Training requires one GPU")
         resolved_engine = resolve_engine(engine) if engine else ""
         check_planner_path(resolve_model_dir(model))
-        overrides = grpo_overrides(stage, grpo_micro_batch, grpo_rank, pilot_steps)
+        overrides = grpo_overrides(
+            stage, grpo_micro_batch, grpo_rank, pilot_steps, grpo_lr, grpo_beta
+        )
         resolved_mode = resolve_swanlab_mode(swanlab_mode, swanlab_secret)
         _spawn_and_wait(
             stage,
@@ -523,6 +533,7 @@ def main(
             init_from_sft=init_from_sft,
             isolate_sft=isolate_sft,
             resample=resample,
+            from_base=from_base,
             micro_batch=micro_batch,
             overrides=overrides,
             swanlab_mode=resolved_mode,

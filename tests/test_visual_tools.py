@@ -199,7 +199,30 @@ class VisualTools(TestCase):
         self.assertIsNone(parse('{"tool":"highlight","ids":["X1","Y1"]}', chart_boxes))
         self.assertIsNone(parse('{"tool":"keep","ids":[]}', table_boxes))
         self.assertIsNone(parse('{"tool":"invalid","ids":["R1"]}', table_boxes))
-        self.assertIsNone(parse('{"tool":"box","ids":["R1","R1"]}', table_boxes))
+        # Protocol v2.1: deduplicate repeated IDs preserving first-seen order.
+        self.assertEqual(
+            parse('{"tool":"box","ids":["R1","R1"]}', table_boxes),
+            {"tool": "box", "ids": ["R1"]},
+        )
+        self.assertEqual(
+            parse('{"tool":"highlight","ids":["R1","C1","R2","C1"]}', table_boxes),
+            {"tool": "highlight", "ids": ["R1", "C1", "R2"]},
+        )
+        many_boxes = {f"X{i}": [str(i), [i, 0, i + 1, 10]] for i in range(1, 25)}
+        self.assertEqual(
+            parse(json.dumps({"tool": "keep", "ids": [f"X{i}" for i in range(1, 9)]}), many_boxes),
+            {"tool": "keep", "ids": [f"X{i}" for i in range(1, 9)]},
+        )
+        self.assertIsNone(
+            parse(json.dumps({"tool": "keep", "ids": [f"X{i}" for i in range(1, 10)]}), many_boxes)
+        )
+        self.assertEqual(
+            parse(json.dumps({"tool": "highlight", "ids": [f"X{i}" for i in range(1, 21)]}), many_boxes),
+            {"tool": "highlight", "ids": [f"X{i}" for i in range(1, 21)]},
+        )
+        self.assertIsNone(
+            parse(json.dumps({"tool": "box", "ids": [f"X{i}" for i in range(1, 22)]}), many_boxes)
+        )
         self.assertIsNone(parse('{"tool":"box","ids":["R1"]}', {}))
 
     def test_regions_and_has_valid_box(self):

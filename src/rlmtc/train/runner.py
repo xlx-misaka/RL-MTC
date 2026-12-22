@@ -62,15 +62,16 @@ def create_run(
     micro_batch: int | None = None,
     isolate_sft: bool = False,
     resample: bool = False,
-    overrides: dict[str, int] | None = None,
+    overrides: dict[str, int | str] | None = None,
     engine: str | None = None,
+    from_base: bool = False,
 ) -> Path:
     now = datetime.now(timezone(timedelta(hours=8)))
     label = os.getenv("SWANLAB_EXPERIMENT_NAME", "")
     tag = re.sub(r"[^\w-]+", "-", label)[:32].strip("-_")
     micro = micro_batch or CONFIG["default_micro_batch"]
     resolved_overrides = overrides or {}
-    grpo_micro = resolved_overrides.get("grpo_micro_batch", micro)
+    grpo_micro = int(resolved_overrides.get("grpo_micro_batch", micro))
     gen_size = generation_batch(grpo_micro, resample)
     prefix = f"{now:%Y%m%d-%H%M}-{base_dir.name}"
     if tag:
@@ -95,6 +96,7 @@ def create_run(
         "generation_batch_size": gen_size,
         "isolate_sft": isolate_sft,
         "resample": resample,
+        "from_base": from_base,
         "started_at": now.isoformat(timespec="seconds"),
         "stage": base_dir.name,
         "model": "4b",
@@ -234,18 +236,21 @@ def run_pipeline(
     isolate_sft: bool = False,
     resample: bool = False,
     micro_batch: int | None = None,
-    overrides: dict[str, int] | None = None,
+    overrides: dict[str, int | str] | None = None,
     engine: str | None = None,
+    from_base: bool = False,
 ) -> None:
     from rlmtc.data.demos import QUOTAS, SMOKE_QUOTAS
     from rlmtc.tools.visual import table_holdout_hash
 
     if resume_from and init_from_sft:
         raise ValueError("Choose --resume-from or --init-from-sft")
+    if from_base and (init_from_sft or isolate_sft):
+        raise ValueError("--from-base cannot be combined with --init-from-sft or --isolate-sft")
     check_model(model, preview)
     split = CONFIG["stages"][stage][0]
     prepared_dir = run_dir / "prepared"
-    examples = sum((SMOKE_QUOTAS if stage == "smoke" else QUOTAS).values())
+    examples = 0 if from_base else sum((SMOKE_QUOTAS if stage == "smoke" else QUOTAS).values())
     identity: dict[str, Any] = {}
     phase: str | None = None
     step = 0
@@ -280,6 +285,52 @@ def run_pipeline(
             }
 
     overrides = grpo_overrides(stage, **(overrides or {}))
+    if from_base and resume_from and phase != "grpo":
+        raise ValueError("--from-base can only resume a GRPO checkpoint")
+    if from_base:
+        identity.update(from_base=True, isolate_sft=False, resample=resample)
+        if not preview:
+            base_id = model_identity(model)
+            prepare_data(data_dir, prepared_dir, split, stage == "smoke", skip_sft=True)
+            tools_module = SRC_ROOT / "rlmtc/tools/visual.py"
+            demos_module = SRC_ROOT / "rlmtc/data/demos.py"
+            identity = {
+                **identity,
+                "base_model": base_id,
+                "data_sha256": fingerprint(data_dir / f"{split}.jsonl"),
+                "review_sha256": fingerprint(CONFIG_DIR / "review.json"),
+                "tools_sha256": fingerprint(tools_module),
+                "demo_code_sha256": fingerprint(demos_module),
+                "demo_sha256": None,
+                "sft_data_sha256": None,
+            }
+            if stage != "smoke":
+                identity["table_val_sha256"] = table_holdout_hash(data_dir)
+            groups = CONFIG["grpo"]["effective_batch_size"] // CONFIG["grpo"]["num_generations"]
+            if stage == "full":
+                path = prepared_dir / "grpo.jsonl"
+                size, padding = complete_groups(path, path.read_bytes().splitlines(), groups)
+                if size != CONFIG["stages"]["full"][1] * groups:
+                    raise ValueError("Full GRPO step count does not match the training pool")
+                identity.update(padding=padding)
+        grpo_args, grpo_meta = build_plan(
+            stage, tier, model, run_dir, "grpo", examples=0,
+            micro_batch=micro_batch, resample=resample,
+            overrides=overrides, engine=engine,
+        )
+        grpo_meta.update(
+            identity,
+            sft_training=None,
+            sft_checkpoint=None,
+            sft_merged=None,
+            sft_identity=None,
+        )
+        if phase == "grpo":
+            validate_resume(resume_from, grpo_meta)
+            grpo_args["resume_from_checkpoint"] = resume_from
+        grpo_args["model"] = model
+        launch_phase("grpo", grpo_args, grpo_meta, preview)
+        return
     if phase == "grpo" and profile.get("init_from_sft"):
         init_from_sft = Path(profile["sft_checkpoint"])
 
@@ -455,12 +506,24 @@ def main() -> None:
     parser.add_argument("--grpo-micro-batch", type=int, default=0)
     parser.add_argument("--grpo-rank", type=int, default=0)
     parser.add_argument("--pilot-steps", type=int, default=0)
+    parser.add_argument("--grpo-lr", default="")
+    parser.add_argument("--grpo-beta", default="")
+    parser.add_argument("--from-base", action="store_true")
     parser.add_argument("--resample", action="store_true")
     args = parser.parse_args()
     if args.resume_from and args.init_from_sft:
         parser.error("Choose --resume-from or --init-from-sft")
+    if args.from_base and (args.init_from_sft or args.isolate_sft):
+        parser.error("--from-base cannot be combined with --init-from-sft or --isolate-sft")
     try:
-        overrides = grpo_overrides(args.stage, args.grpo_micro_batch, args.grpo_rank, args.pilot_steps)
+        overrides = grpo_overrides(
+            args.stage,
+            args.grpo_micro_batch,
+            args.grpo_rank,
+            args.pilot_steps,
+            args.grpo_lr,
+            args.grpo_beta,
+        )
         gpu = gpu_id(args.gpus)
         os.environ["CUDA_VISIBLE_DEVICES"] = gpu
         available = "48" if args.dry_run else tier_for(detect_gpu(gpu))
@@ -485,15 +548,22 @@ def main() -> None:
         if int(tier) > int(available):
             raise ValueError(f"GPU only supports the {available} GB profile")
         options = batch_options(
-            previous, args.micro_batch, args.isolate_sft, args.resample, overrides, args.engine
+            previous,
+            args.micro_batch,
+            args.isolate_sft,
+            args.resample,
+            overrides,
+            args.engine,
+            args.from_base,
         )
         run_dir = (
             base_dir / "preview"
             if args.dry_run
             else create_run(base_dir, tier, job_id, args.resume_from, args.init_from_sft, **options)
         )
+        flow = "4B Base → GRPO" if options["from_base"] else "4B SFT → GRPO"
         print(
-            f"[INIT ] 4B SFT → GRPO | {args.stage} | engine={options['engine']} "
+            f"[INIT ] {flow} | {args.stage} | engine={options['engine']} "
             f"| SwanLab={os.getenv('SWANLAB_MODE', 'disabled')} | {run_dir}",
             flush=True,
         )

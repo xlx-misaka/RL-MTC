@@ -19,7 +19,7 @@
 | 默认 GRPO 引擎 | `vllm`（colocate, mem_util=0.38） | `vllm`（colocate, mem_util=0.38） |
 
 常用实验开关（每次建议只改一项，本地与 Modal 通用）：
-`--engine {vllm,transformers}`、`--init-from-sft <ckpt>`、`--resume-from <ckpt>`、`--isolate-sft`、`--resample`、`--micro-batch {1,2,4}`、`--grpo-micro-batch {1,2,4,8}`、`--grpo-rank {32,64}`、`--pilot-steps {50,100}`。
+`--engine {vllm,transformers}`、`--from-base`、`--init-from-sft <ckpt>`、`--resume-from <ckpt>`、`--isolate-sft`、`--resample`、`--micro-batch {1,2,4}`、`--grpo-micro-batch {1,2,4,8}`、`--grpo-rank {32,64}`、`--pilot-steps {30,50,100}`、`--grpo-lr <lr>`、`--grpo-beta <beta>`。
 
 ## 2. 本地单卡训练与检查
 
