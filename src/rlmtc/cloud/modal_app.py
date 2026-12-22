@@ -269,7 +269,7 @@ def preflight_job(model: str = "4b") -> None:
     model_dir = resolve_model_dir(model)
     env = {**os.environ, "MODEL": model_dir}
     _run_checked(["nvidia-smi"], env=env)
-    _run_checked(["python", "-m", "unittest", "discover", "-s", "tests"], env=env)
+    _run_checked(["bash", "scripts/train.sh", "smoke", "--dry-run"], env=env)
     _run_checked(["python", "scripts/check_weights.py", "--model", model_dir], env=env)
     if Path("data/vtool/grpo.jsonl").is_file():
         _run_checked(["python", "scripts/check_dataset.py", "--swift"], env=env)

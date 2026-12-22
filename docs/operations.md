@@ -48,6 +48,7 @@ bash scripts/train.sh full --resume-from outputs/full/<run>/grpo/checkpoint-50
 `train`、`validate`、`eval`、`collab` 均通过 `.spawn()` 提交并打印 `[SUBMITTED] ... | call=fc-...`，配合 `--detach` 可在关闭本地终端后继续运行。
 
 ```bash
+export PYTHONPATH=src
 cli=(uv run --locked --extra modal modal)
 run=/vol/outputs/pilot/<运行目录>/grpo
 

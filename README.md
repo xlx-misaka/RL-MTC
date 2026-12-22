@@ -36,7 +36,7 @@ bash scripts/train.sh smoke
 bash scripts/train.sh pilot
 
 # 3. Modal 云端提交（详见 docs/operations.md）
-uv run --locked --extra modal modal run --detach -m rlmtc.cloud.modal_app \
+PYTHONPATH=src uv run --locked --extra modal modal run --detach -m rlmtc.cloud.modal_app \
   --task train --stage pilot --gpu L40S --memory 40
 ```
 
