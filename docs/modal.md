@@ -58,9 +58,9 @@ L40S 若报告 44.4 GiB，会选择 40 GB 档。参数见 [训练规模与显存
 "${job[@]}" --task train --stage pilot "${opts[@]}"
 ```
 
-### 关机后继续训练
+### 关机后继续训练和评测
 
-计划断开终端时，在 `run` 后加 `--detach`。这会让 App 在本地断开后继续存在。[训练入口](../src/modal_app.py) 使用 `.spawn()` 提交云端训练，再用 `.get()` 等待并报告结果。根据 [Modal 调用说明](https://modal.com/docs/guide/function-invocation-methods)，旧版 `.remote()` 同步调用在调用端断开后两分钟内可能被取消。
+计划断开终端时，在 `run` 后加 `--detach`。这会让 App 在本地断开后继续存在。[任务入口](../src/modal_app.py) 使用 `.spawn()` 提交训练、验证和评测，再用 `.get()` 等待并报告结果。根据 [Modal 调用说明](https://modal.com/docs/guide/function-invocation-methods)，旧版 `.remote()` 同步调用在调用端断开后两分钟内可能被取消。
 
 看到 `[SUBMITTED] pilot | call=fc-...` 或对应阶段的回执后，记录终端中的 App 链接和调用 ID，再断开。仅看到 App 初始化信息时，训练可能还没有提交。以下两条命令按需要选一条。
 
@@ -139,27 +139,32 @@ run=/vol/outputs/full/实际运行目录/grpo
 评测顺序和指标见[评测指南](evaluation.md)。使用上节的 `run` 指向当前 GRPO 目录。pilot 默认比较基座、SFT 和最新检查点。加 `--interval 1` 才会遍历全部检查点。
 仅评 4B 时，跳过 8B 下载和 `collab` 循环。
 
+下方评测命令使用 `--detach`。请等到对应的 `[SUBMITTED] validate table_val | call=fc-...` 等回执出现后再关闭终端。
+每次回执仅对应当前已提交的任务，关闭终端后本地循环不会再提交后续任务。
+`validate` 自动复用缓存。中断后用相同参数再次提交，核对 `[CACHE]` 中的 saved 和 pending。
+`[DECODE]` 分别记录 CPU 预处理、传输到 GPU、生成并取回结果的耗时，单位为秒。
+
 ```bash
 # 快速检查同一批题的前 36 题。保持批量和生成上限与已有缓存一致。
-"${job[@]}" --task validate --model 4b --run-dir "$run" \
+"${cli[@]}" run --detach -m src.modal_app --task validate --model 4b --run-dir "$run" \
   --limit 128 --batch-size 4 --prefix 36
 # 需要完整初筛时再继续补齐
-"${job[@]}" --task validate --model 4b --run-dir "$run" \
+"${cli[@]}" run --detach -m src.modal_app --task validate --model 4b --run-dir "$run" \
   --limit 128 --batch-size 4
-"${job[@]}" --task validate --model 4b --run-dir "$run" \
+"${cli[@]}" run --detach -m src.modal_app --task validate --model 4b --run-dir "$run" \
   --limit 813 --batch-size 2
 # 新划分的表格验证集，仅适用于确认留出的运行
-"${job[@]}" --task validate --model 4b --run-dir "$run" \
+"${cli[@]}" run --detach -m src.modal_app --task validate --model 4b --run-dir "$run" \
   --split table_val --limit 37 --batch-size 2
 # 换成验证命令输出的实际最佳路径
 adapter="$run/checkpoint-615"
 "${job[@]}" --task download --models 8b --workers 8
 for split in chart_val chart_test table_test; do
-  "${job[@]}" --task collab --adapter "$adapter" --split "$split" \
+  "${cli[@]}" run --detach -m src.modal_app --task collab --adapter "$adapter" --split "$split" \
     --batch-size 4 --out "outputs/collab/$split"
 done
 # 可选：分离图像编辑与标签提示各自的收益，追加 --text-ablation
-"${job[@]}" --task eval --model 4b --adapter "$adapter" --split chart_val \
+"${cli[@]}" run --detach -m src.modal_app --task eval --model 4b --adapter "$adapter" --split chart_val \
   --batch-size 4 --out outputs/eval/4b_rl_chart_val.jsonl
 ```
 

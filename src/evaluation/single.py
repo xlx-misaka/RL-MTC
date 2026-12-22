@@ -63,6 +63,48 @@ def resolve_base_and_sft(model_path, adapter):
     raise ValueError(f"GRPO adapter {adapter} requires verified SFT merged weights or {source}.")
 
 
+def patch_vision_conv3d(model):
+    """Replace patch-embed Conv3d with an equivalent linear projection.
+
+    PyTorch 2.9.x hits a severe cuDNN Conv3d slowdown when Qwen3-VL passes
+    thousands of patches as the batch dimension. ms-swift applies the same
+    workaround during training; standalone evaluation does not import swift.
+    """
+    import types
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    patched = 0
+    for module in model.modules():
+        if not isinstance(module, nn.Conv3d):
+            continue
+        if (
+            module.stride != module.kernel_size
+            or any(p != 0 for p in module.padding)
+            or any(d != 1 for d in module.dilation)
+            or module.groups != 1
+        ):
+            continue
+        if hasattr(module, "_orig_conv3d_forward"):
+            continue
+        orig_forward = module.forward
+        module._orig_conv3d_forward = orig_forward
+
+        def _linear_forward(self, x, _orig=orig_forward):
+            if tuple(x.shape[2:]) == self.kernel_size:
+                y = F.linear(
+                    x.reshape(x.shape[0], -1),
+                    self.weight.reshape(self.out_channels, -1),
+                    self.bias,
+                )
+                return y.view(x.shape[0], self.out_channels, 1, 1, 1)
+            return _orig(x)
+
+        module.forward = types.MethodType(_linear_forward, module)
+        patched += 1
+    return patched
+
+
 def load_generator(model_path, adapter, image_tokens, max_new_tokens, batch_size=1):
     import torch
     from peft import PeftModel
@@ -77,6 +119,7 @@ def load_generator(model_path, adapter, image_tokens, max_new_tokens, batch_size
     if adapter:
         model = PeftModel.from_pretrained(model, adapter)
     model.eval()
+    patched = patch_vision_conv3d(model)
     processor = AutoProcessor.from_pretrained(base_path)
     processor.image_processor.size["longest_edge"] = image_tokens * 32**2
     if batch_size > 1:
@@ -84,8 +127,13 @@ def load_generator(model_path, adapter, image_tokens, max_new_tokens, batch_size
         if processor.tokenizer.pad_token_id is None:
             processor.tokenizer.pad_token_id = processor.tokenizer.eos_token_id
 
+    print(f"[DEVICE] {torch.cuda.get_device_name()} | threads={torch.get_num_threads()} "
+          f"| dtype={model.dtype} | attention={model.config._attn_implementation} "
+          f"| conv3d_patched={patched}", flush=True)
+
     @torch.inference_mode()
     def generate_batch(messages_list, images_list):
+        start = time.perf_counter()
         texts = [
             processor.apply_chat_template(
                 messages, tokenize=False, add_generation_prompt=True
@@ -98,11 +146,17 @@ def load_generator(model_path, adapter, image_tokens, max_new_tokens, batch_size
             images=images,
             return_tensors="pt",
             padding=len(texts) > 1,
-        ).to("cuda")
+        )
+        prepared = time.perf_counter()
+        x = x.to("cuda")
+        torch.cuda.synchronize()
+        ready = time.perf_counter()
         y = model.generate(**x, max_new_tokens=max_new_tokens, do_sample=False, use_cache=True)
         prompt_len = x.input_ids.shape[1]
         tokens = y[:, prompt_len:].cpu()
-        print(f"[DECODE] batch={len(texts)} prompt_width={prompt_len} generated_width={tokens.shape[1]}",
+        elapsed = time.perf_counter() - ready
+        print(f"[DECODE] batch={len(texts)} prompt_width={prompt_len} generated_width={tokens.shape[1]} "
+              f"prep={prepared-start:.3f}s transfer={ready-prepared:.3f}s generate={elapsed:.3f}s",
               flush=True)
         return [s.strip() for s in processor.batch_decode(tokens, skip_special_tokens=True)]
 

@@ -375,6 +375,8 @@ def eval_job(
     out: str = "outputs/eval/result.jsonl",
 ) -> None:
     _link_volume()
+    # Limit CPU image preprocessing to the cores requested by this function.
+    env = dict(os.environ, OMP_NUM_THREADS="4", MKL_NUM_THREADS="4")
     if validation_run:
         _run_checked(
             [
@@ -395,6 +397,7 @@ def eval_job(
                 "--batch-size",
                 str(batch_size),
             ],
+            env=env,
             commit_interval=120,
         )
         return
@@ -412,7 +415,7 @@ def eval_job(
         resume=resume,
         text_ablation=text_ablation,
     )
-    _run_checked(cmd)
+    _run_checked(cmd, env=env, commit_interval=120)
 
 
 def _with_runtime(fn, gpu: str, swanlab_secret: str = "", hf_secret: str = ""):
@@ -527,7 +530,7 @@ def main(
             raise ValueError("Invalid validation parameters")
         if prefix > (limit or 128) or (0 < prefix < (limit or 128) and prefix % batch_size):
             raise ValueError("--prefix must fit the selection and end on a batch boundary")
-        _with_runtime(eval_job, gpu=gpu, hf_secret=hf_secret).remote(
+        call = _with_runtime(eval_job, gpu=gpu, hf_secret=hf_secret).spawn(
             prefix=prefix,
             max_new_tokens=max_new_tokens,
             validation_run=run_dir,
@@ -537,12 +540,14 @@ def main(
             interval=interval,
             batch_size=batch_size,
         )
+        print(f"[SUBMITTED] {task} {split} | call={call.object_id}", flush=True)
+        call.get()
     elif task in {"eval", "collab"}:
         collab = task == "collab"
         if collab and not reader.strip():
             raise ValueError("Collaborative evaluation requires a reader")
         output = f"outputs/collab/{split}" if collab else f"outputs/eval/{split}.jsonl"
-        _with_runtime(eval_job, gpu=gpu, hf_secret=hf_secret).remote(
+        call = _with_runtime(eval_job, gpu=gpu, hf_secret=hf_secret).spawn(
             model=planner if collab else model,
             reader=reader if collab else "",
             adapter=adapter,
@@ -556,6 +561,8 @@ def main(
             text_ablation=text_ablation and collab,
             out=out or output,
         )
+        print(f"[SUBMITTED] {task} {split} | call={call.object_id}", flush=True)
+        call.get()
     else:
         raise ValueError(
             f"Unknown --task '{task}'. Choose one of: prep, download, preflight, train, validate, eval, collab."

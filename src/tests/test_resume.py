@@ -72,3 +72,50 @@ class Resume(TestCase):
                 with self.assertRaisesRegex(ValueError, "split_sha256"):
                     evaluation.main()
                 load.assert_not_called()
+
+
+class VisionConv3dPatch(TestCase):
+    def test_patch_vision_conv3d_matches_and_uses_linear_path(self):
+        import torch
+        import torch.nn as nn
+        import torch.nn.functional as F
+
+        class _Net(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.patch = nn.Conv3d(
+                    3, 16, kernel_size=(2, 4, 4), stride=(2, 4, 4), bias=True
+                )
+                self.other = nn.Conv3d(
+                    3, 8, kernel_size=(2, 4, 4), stride=(1, 1, 1), bias=True
+                )
+
+        from unittest.mock import MagicMock
+
+        torch.manual_seed(0)
+        net = _Net()
+        x_exact = torch.randn(5, 3, 2, 4, 4)
+        x_large = torch.randn(2, 3, 4, 8, 8)
+        with torch.no_grad():
+            ref_exact = net.patch(x_exact)
+            ref_large = net.patch(x_large)
+
+        # Wrap pre-patch forward so the fallback check is independent of swift's global Conv3d patch.
+        orig_spy = MagicMock(wraps=net.patch.forward)
+        net.patch.forward = orig_spy
+
+        self.assertEqual(evaluation.patch_vision_conv3d(net), 1)
+        self.assertEqual(evaluation.patch_vision_conv3d(net), 0)
+        self.assertTrue(hasattr(net.patch, "_orig_conv3d_forward"))
+        self.assertFalse(hasattr(net.other, "_orig_conv3d_forward"))
+
+        with torch.no_grad():
+            with patch("torch.nn.functional.linear", wraps=F.linear) as linear_spy:
+                out_exact = net.patch(x_exact)
+                self.assertEqual(linear_spy.call_count, 1)
+                self.assertEqual(orig_spy.call_count, 0)
+            out_large = net.patch(x_large)
+            self.assertEqual(orig_spy.call_count, 1)
+
+        torch.testing.assert_close(out_exact, ref_exact, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(out_large, ref_large, atol=1e-5, rtol=1e-5)

@@ -216,6 +216,19 @@ class ModalAppHelpers(TestCase):
             call.get.assert_called_once_with()
             call.cancel.assert_not_called()
 
+    def test_detached_evaluation_reports_errors(self):
+        for task in ("validate", "eval", "collab"):
+            with self.subTest(task=task), patch.object(self.mod, "_with_runtime") as runtime:
+                fn = runtime.return_value
+                call = fn.spawn.return_value
+                call.get.side_effect = RuntimeError("evaluation failed")
+                with self.assertRaisesRegex(RuntimeError, "evaluation failed"):
+                    self.mod.main(task=task, run_dir="outputs/run/grpo")
+                fn.spawn.assert_called_once()
+                fn.remote.assert_not_called()
+                call.get.assert_called_once_with()
+                call.cancel.assert_not_called()
+
     def test_engine_routing(self):
         with patch.object(self.mod, "_with_runtime") as runtime:
             with self.assertRaisesRegex(ValueError, "Unknown GRPO engine"):
@@ -241,7 +254,7 @@ class ModalAppHelpers(TestCase):
         with patch.object(self.mod, "_with_runtime") as runtime:
             for task in ("eval", "collab"):
                 self.mod.main(task=task, model="8b", direct=True, resume_eval=True)
-                args = runtime.return_value.remote.call_args.kwargs
+                args = runtime.return_value.spawn.call_args.kwargs
                 cmd = self.mod.build_eval_cmd(**args)
                 self.assertIn("--resume", cmd)
                 if task == "collab":
@@ -257,13 +270,13 @@ class ModalAppHelpers(TestCase):
             with self.assertRaisesRegex(ValueError, "batch boundary"):
                 self.mod.main(task="validate", run_dir="outputs/run/grpo", prefix=35)
             self.mod.main(task="validate", run_dir="outputs/run/grpo", prefix=36, max_new_tokens=96)
-            args = runtime.return_value.remote.call_args.kwargs
+            args = runtime.return_value.spawn.call_args.kwargs
             self.assertEqual(args["validation_run"], "outputs/run/grpo")
             self.assertEqual(args["limit"], 128)
             self.assertEqual(args["prefix"], 36)
             self.assertEqual(args["max_new_tokens"], 96)
             self.mod.main(task="collab", model="4b", reader="8b", text_ablation=True)
-            args = runtime.return_value.remote.call_args.kwargs
+            args = runtime.return_value.spawn.call_args.kwargs
             self.assertTrue(args["text_ablation"])
 
     def test_command_builders(self):
