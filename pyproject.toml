@@ -1,6 +1,6 @@
 [project]
 name = "rl-mtc"
-version = "0.1.0"
+version = "0.2.0"
 description = "Single-GPU Qwen3-VL-4B visual tool training with SFT and GRPO"
 requires-python = ">=3.11,<3.12"
 dependencies = ["pillow==13.0.0", "numpy==2.2.6", "pyarrow==26.0.1"]
@@ -49,8 +49,18 @@ name = "torch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
 [tool.pyright]
 pythonVersion = "3.11"
 venvPath = "."
 venv = ".venv"
-include = ["src"]
+include = ["src", "tests", "scripts"]
+extraPaths = ["src"]

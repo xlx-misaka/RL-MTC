@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+      - name: Check whitespace and conflict markers
+        run: git diff --check
+      - name: Install locked CPU and Modal dependencies
+        run: uv sync --locked --extra cpu --extra modal
+      - name: Run unit test suite
+        env:
+          HF_HUB_OFFLINE: "1"
+          OMP_NUM_THREADS: "3"
+          PYTHONPATH: src
+        run: uv run --no-sync python -m unittest discover -s tests -t . -v

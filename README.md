@@ -1,58 +1,63 @@
 # RL-MTC
 
-仓配智核 · 视觉工具规划与核单实验
+仓配智核 · 基于 Qwen3-VL 与强化学习的视觉工具规划与核单实验框架（v2）。
 
-用 ReFocus 图表和表格问答训练 [Qwen3-VL-4B-Instruct][planner]。
-模型可以直接回答，也可以先框选、高亮或遮挡区域，再看图回答。
-只训练 4B 的语言层 LoRA。可选的 [8B 读数器][model] 仅用于协同评测。
+- 只训练 `Qwen3-VL-4B-Instruct` 的语言层 LoRA（SFT → GRPO），视觉编码器与连接层冻结。
+- 可选的 `Qwen3-VL-8B-Instruct` 仅用于冻结读数器协同评测。
+- 视觉工具协议 v2 支持 `box`、`highlight`、`keep`；表格题在 `box`/`highlight` 下允许同时组合行 `R` 与列 `C`。
 
-已完成 Modal GPU [pilot 试训](docs/training.md#modal-试训基线与对照)。新实验默认使用 vLLM 生成 GRPO 轨迹，可加 `--engine transformers` 回退。[两步对照结果](docs/training.md#grpo-生成引擎)仅用于估计速度，尚无真实仓单准确率数据。
+## 目录结构
 
-## 快速训练
+| 路径 | 用途 |
+| --- | --- |
+| `src/rlmtc/config.py` | 路径、模型别名、统一默认值与校验函数 |
+| `src/rlmtc/tools/visual.py` | 视觉工具协议 v2、图像编辑、答案评分与留出校验 |
+| `src/rlmtc/data/` | 数据抓取（`fetch.py`）、教师提取（`teacher.py`）、SFT 示范（`demos.py`）、构建（`build.py`）、打包与运行时清单（`package.py`） |
+| `src/rlmtc/models/download.py` | 统一的 4B / 8B 权重下载与校验 CLI |
+| `src/rlmtc/train/` | 断点管理（`checkpoint.py`）、规划（`planner.py`）、执行（`runner.py`）、ms-swift 插件（`plugin.py`）、监控（`monitor.py`） |
+| `src/rlmtc/eval/` | 推理加载与 Conv3d 提速（`inference.py`）、状态缓存（`state.py`）、单模型（`single.py`）、8B 协同（`collab.py`）、选点（`validate.py`）、配对比较（`compare.py`） |
+| `src/rlmtc/cloud/modal_app.py` | Modal 无服务器 GPU/CPU 任务入口 |
+| `src/rlmtc/warehouse/checks.py` | 仓配双单核验规则与证据裁剪 |
+| `configs/` | 集中管理训练超参、复核清单、表格留出、8B 清单与仓单提示词 |
+| `scripts/` | 启动脚本与离线/模型检查脚本（`train.sh`、`check_dataset.py`、`check_weights.py`、`smoke_turn.py`、`smoke_cpu_step.py`） |
+| `tests/` | 独立单元测试套件（不打入 Modal 运行镜像） |
+| `docs/` | 架构、数据、统一运维手册与仓单说明 |
 
-默认训练数据在 `data/vtool/`。SFT 读取 `sft.jsonl` 的 2,000 条示范，GRPO 读取 `grpo.jsonl` 的 4,920 道题。详见[数据来源、筛选与复现](docs/data.md)。
-
-- **Modal**　按 [云端指南](docs/modal.md) 先跑 smoke，再跑 pilot。GPU 任务会计费。
-- **自租单卡**　按 [训练指南](docs/training.md) 准备 Linux、数据和 4B 权重，在项目根目录运行以下命令。
+## 快速开始
 
 ```bash
-uv run --locked --extra gpu bash src/train/run.sh smoke
-uv run --locked --extra gpu bash src/train/run.sh pilot
+# 1. 本地离线测试与检查
+make test
+make check
+make dry-run
+
+# 2. 单卡训练（默认 smoke → pilot → full）
+bash scripts/train.sh smoke
+bash scripts/train.sh pilot
+
+# 3. Modal 云端提交（详见 docs/operations.md）
+uv run --locked --extra modal modal run --detach -m rlmtc.cloud.modal_app \
+  --task train --stage pilot --gpu L40S --memory 40
 ```
 
-确认两阶段均完成保存，再用 [验证集](docs/evaluation.md) 选择检查点。看结果时从
-[运行目录](docs/training.md#启动与续训) 下的 `grpo/summary.json` 开始。
+## 统一默认值
 
-## 文档与源码
-
-| 任务 | 指南 | 源码 |
+| 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| 理解工具调用、SFT 和 GRPO | [技术架构](docs/architecture.md) | [视觉工具](src/train/vtool.py) |
-| 准备数据、理解划分和去重 | [数据](docs/data.md) | [数据处理](src/prep/) |
-| 配置单卡训练、查看日志、打包 | [训练指南](docs/training.md) | [训练](src/train/) · [权重下载](src/weights/) |
-| 对比基座、SFT、GRPO 和 8B 协同效果 | [评测](docs/evaluation.md) | [评测脚本](src/evaluation/) |
-| 提交云端任务、下载结果 | [Modal](docs/modal.md) | [云端入口](src/modal_app.py) |
-| 核对出库单和实收明细 | [仓单核验](docs/warehouse.md) | [业务规则](src/warehouse/) |
-| 本地预检 | [CPU 检查](docs/training.md#本地-cpu-检查) | [测试](src/tests/) |
+| `--batch-size`（评测/验证/协同） | `4` | 本地与 Modal 一致 |
+| `--limit`（`eval` / `collab`） | `0` | 全量评测（`0` 始终表示全量） |
+| `--limit`（`validate`） | `128` | 初筛 128 题，传 `--limit 0` 跑全量 813 题 |
+| `--max-new-tokens` | `512` | 所有评测入口统一 |
+| `--image-tokens`（缺省兜底） | `768` | 优先读适配器 `profile.json`，否则回退 768 |
+| `--engine`（GRPO） | `vllm` | 可选 `vllm` 或 `transformers`，写入统一的 `engine` 字段 |
 
-源码和测试统一放在 `src/`。数据、权重、实验输出和部署包依次位于 `data/`、`models/`、
-`outputs/` 和 `dist/`。演示材料见源码仓库中的 `docs/assets/`（部署包不含演示附件）。
+## 文档索引
 
-## 数据与参考项目
+- [架构与工具协议 v2](docs/architecture.md)
+- [数据来源、筛选与复现](docs/data.md)
+- [运维手册（训练 / Modal / 评测 / 打包）](docs/operations.md)
+- [仓配双单核验规范](docs/warehouse.md)
 
-- [Qwen3-VL-4B-Instruct][planner] 提供视觉工具规划基座。
-- [Qwen3-VL-8B-Instruct][model] 提供冻结的读数器。
-- [VTool-R1][vtool] 和 [training-v2][training] 提供视觉工具训练的参考实现。
-- [VTOOL/Refocus_Chart][chart] 和 [ReFocus/ReFocus_Data][refocus] 提供公开数据。
-- [assignment5-alignment][alignment] 提供训练日志和实验记录的设计参考。
+## 参考与许可
 
-本项目使用受限 JSON 工具、抽样训练池和规则评分。与上游论文比较时需说明这些差异，
-并遵守各模型及数据集的许可和引用要求。
-
-[planner]: https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct
-[model]: https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct
-[vtool]: https://github.com/VTool-R1/VTool-R1
-[training]: https://github.com/VTool-R1/training-v2
-[chart]: https://huggingface.co/datasets/VTOOL/Refocus_Chart
-[refocus]: https://huggingface.co/datasets/ReFocus/ReFocus_Data
-[alignment]: https://github.com/xlx-misaka/assignment5-alignment
+基于 [Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct)、[Qwen3-VL-8B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct)、[VTool-R1](https://github.com/VTool-R1/VTool-R1)、[VTOOL/Refocus_Chart](https://huggingface.co/datasets/VTOOL/Refocus_Chart) 和 [ReFocus/ReFocus_Data](https://huggingface.co/datasets/ReFocus/ReFocus_Data)。使用前请遵守各模型与数据集许可要求。
