@@ -261,6 +261,9 @@ class ModalAppHelpers(TestCase):
                 kwargs["overrides"],
                 {"pilot_steps": 30, "grpo_lr": "1e-5", "grpo_beta": "0.001"},
             )
+            self.mod.main(task="cot-sft", model="4b")
+            self.assertEqual(runtime.return_value.spawn.call_args.kwargs["model"], "4b")
+            self.assertEqual(runtime.return_value.spawn.call_args.kwargs["batch_size"], 128)
 
     def test_eval_routing(self):
         with patch.object(self.mod, "_with_runtime") as runtime:

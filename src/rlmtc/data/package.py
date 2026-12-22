@@ -37,6 +37,7 @@ RUNTIME_FILES = frozenset(
         "src/rlmtc/cloud/modal_app.py",
         "src/rlmtc/data/__init__.py",
         "src/rlmtc/data/build.py",
+        "src/rlmtc/data/cot.py",
         "src/rlmtc/data/demos.py",
         "src/rlmtc/data/fetch.py",
         "src/rlmtc/data/package.py",

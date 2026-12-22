@@ -261,6 +261,43 @@ def download_models(
 @app.function(
     image=GPU_IMAGE,
     gpu="L40S",
+    cpu=8,
+    memory=32768,
+    timeout=3600,
+    volumes={VOLUME_MOUNT: VOLUME},
+)
+def cot_sft_job(
+    model: str = "4b",
+    image_tokens: int = 768,
+    batch_size: int = 128,
+    n_resample: int = 6,
+    max_tokens: int = 256,
+) -> None:
+    _link_volume()
+    _run_checked(
+        [
+            "python",
+            "-m",
+            "rlmtc.data.cot",
+            "--data",
+            "data/vtool",
+            "--model",
+            resolve_model_dir(model),
+            "--image-tokens",
+            str(image_tokens),
+            "--batch-size",
+            str(batch_size),
+            "--n-resample",
+            str(n_resample),
+            "--max-tokens",
+            str(max_tokens),
+        ]
+    )
+
+
+@app.function(
+    image=GPU_IMAGE,
+    gpu="L40S",
     cpu=4,
     memory=32768,
     timeout=1800,
@@ -493,6 +530,15 @@ def main(
             )
     elif task == "preflight":
         _with_runtime(preflight_job, gpu=gpu, hf_secret=hf_secret).remote(model=model)
+    elif task == "cot-sft":
+        _spawn_and_wait(
+            "cot-sft",
+            _with_runtime(cot_sft_job, gpu=gpu, hf_secret=hf_secret),
+            model=model,
+            image_tokens=image_tokens or 768,
+            batch_size=batch_size if batch_size != DEFAULT_EVAL_BATCH_SIZE else 128,
+            max_tokens=256 if max_new_tokens == DEFAULT_MAX_NEW_TOKENS else max_new_tokens,
+        )
     elif task == "train":
         if resume_from and init_from_sft:
             raise ValueError("Choose --resume-from or --init-from-sft")
@@ -586,5 +632,5 @@ def main(
         )
     else:
         raise ValueError(
-            f"Unknown --task '{task}'. Choose one of: prep, download, preflight, train, validate, eval, collab."
+            f"Unknown --task '{task}'. Choose one of: prep, download, preflight, cot-sft, train, validate, eval, collab."
         )
