@@ -49,8 +49,17 @@
     "log_completions": "true",
     "loss_type": "grpo",
     "num_generations": 8,
-    "effective_batch_size": 64,
-    "use_vllm": "false"
+    "effective_batch_size": 64
+  },
+  "default_engine": "vllm",
+  "vllm": {
+    "vllm_mode": "colocate",
+    "vllm_gpu_memory_utilization": 0.38,
+    "vllm_max_num_seqs": 4,
+    "vllm_max_model_len": 4096,
+    "vllm_enforce_eager": "true",
+    "vllm_limit_mm_per_prompt": "{\"image\":2,\"video\":0}",
+    "sleep_level": 1
   },
   "stages": {
     "smoke": [

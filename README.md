@@ -6,7 +6,7 @@
 模型可以直接回答，也可以先框选、高亮或遮挡区域，再看图回答。
 只训练 4B 的语言层 LoRA。可选的 [8B 读数器][model] 仅用于协同评测。
 
-已完成 Modal GPU [pilot 试训](docs/training.md#modal-试训基线与对照)。新版批量仍需实卡验证，尚无真实仓单准确率数据。
+已完成 Modal GPU [pilot 试训](docs/training.md#modal-试训基线与对照)。新实验默认使用 vLLM 生成 GRPO 轨迹，可加 `--engine transformers` 回退。[两步对照结果](docs/training.md#grpo-生成引擎)仅用于估计速度，尚无真实仓单准确率数据。
 
 ## 快速训练
 

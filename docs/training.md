@@ -68,7 +68,7 @@ uv run --no-project --python 3.11 bash src/train/run.sh smoke --dry-run
 | 示例硬件 | A100 40 GB | RTX A6000、RTX 6000 Ada、L40S |
 | 单图视觉 token 上限 | 768 | 896 |
 | 最大序列长度 | 4,096 | 4,096 |
-| GRPO 生成引擎 | Transformers | Transformers |
+| GRPO 生成引擎 | vLLM colocate | vLLM colocate |
 | 每题采样数 / 生成批量 | 8 / 16 | 8 / 16 |
 | 每卡微批量 | 4 | 4 |
 | SFT / GRPO 梯度累积（pilot、full） | 4 / 16 | 4 / 16 |
@@ -86,6 +86,21 @@ uv run --no-project --python 3.11 bash src/train/run.sh smoke --dry-run
   只按答案正确与否给 1 或 0 分。详见 [阶段交接](architecture.md#grpo-如何接续-sft)。
 - **训练量** smoke 每步 32 条，pilot 和 full 每步 64 条，分别每 4、10、50 步及末步保存。
   默认 full 覆盖 4,920 题，每步 8 题，恰好整除，无需补采。若显存不足，先降低微批量，再降低 `IMAGE_MAX_TOKEN_NUM`，评测保持同一上限。
+
+### GRPO 生成引擎
+
+新任务的 SFT 使用 Transformers，GRPO 默认使用 vLLM 0.16.0。GPU 环境通过 `uv sync --locked --extra gpu` 安装。训练和生成共用单卡，vLLM 显存比例为 0.38，最多同时处理 4 个序列，每条允许两张图片。生成批量 16 会分批调度。使用 eager 执行和一级休眠，生成结束后释放部分显存。仅 vLLM 训练进程排除依赖 Qwen3.5 的可选 `swift_uembed` 插件。
+
+在 L40S、每图 768 token、同一份旧版 SFT 合并权重和新版训练集上，两种引擎按相同顺序各跑 16 题、128 条轨迹。以下为集成前的两步测试，未保存检查点。
+
+| 引擎 | 平均 step_time | 含启动和退出 | PyTorch 峰值已分配显存 | 无效动作 |
+| --- | ---: | ---: | ---: | ---: |
+| Transformers | 80.0 秒 | 187.6 秒 | 18.6 GiB | 6/128 |
+| vLLM | 52.9 秒 | 161.6 秒 | 34.1 GiB | 12/128 |
+
+TRL 0.27.2 对 vLLM 0.16.0 有版本支持警告。两步测试只验证了短程运行。长程稳定性、40 GB 实卡余量和验证集收益仍需实测。显存不足或动作异常时，可以用同一份已完成的 SFT 权重加 `--engine transformers --init-from-sft 路径` 启动新实验。
+
+`--resume` 和 Modal 抢占恢复沿用原引擎。旧版 Transformers 检查点不会自动切换到 vLLM。指定与检查点不同的引擎会报错。查看 `run.json` 的 `grpo_engine` 或 `grpo/profile.json` 的 `engine` 可确认实际配置。
 
 ### 训练对照选项
 
@@ -116,7 +131,7 @@ uv run --no-project --python 3.11 bash src/train/run.sh smoke --dry-run
 末步累计每小时 73.71 个有效组。训练奖励无法证明验证集提升。
 
 1. 先跑新默认配置的 smoke，再固定同一份 SFT 跑 pilot。比较第 6–50 步耗时、
-   `group/effective_per_hour` 和同一批验证题准确率。新批量尚待实卡验证。
+   `group/effective_per_hour` 和同一批验证题准确率。完整 Pilot 的效果仍需用验证题确认。
 2. 若仍频繁出现整步无差异，再单独跑 `--resample`。结合 `group/zero_signal_steps`（累计无差异步数）、
    `group/generated_per_hour`（含重试）和有效组每小时数量判断额外生成是否值得。
    该选项同时切换至单题生成。保持答案奖励和学习率不变，暂不单独奖励工具调用。

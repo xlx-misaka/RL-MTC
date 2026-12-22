@@ -13,6 +13,7 @@ import tempfile
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from importlib.metadata import entry_points
 from pathlib import Path
 from typing import TypedDict
 
@@ -33,6 +34,29 @@ from src.train.checkpoint import (
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = json.loads((ROOT / "src/train/profiles.json").read_text(encoding="utf-8"))
+
+
+ENGINES = ("vllm", "transformers")
+
+
+def resolve_engine(requested=None, profile=None):
+    # Older SFT profiles only recorded the Transformers engine.
+    saved = profile.get("grpo_engine", profile.get("engine", "transformers")) if profile else None
+    if saved and requested and saved != requested:
+        raise ValueError("Resume mismatch: engine. Use --init-from-sft to change engines.")
+    engine = saved or requested or CONFIG["default_engine"]
+    if engine not in ENGINES:
+        raise ValueError(f"Unknown GRPO engine: {engine}")
+    return engine
+
+
+def vllm_plugins():
+    # Swift's optional UEmbed registration imports Qwen3.5, absent in vLLM 0.16.
+    configured = os.environ.get("VLLM_PLUGINS")
+    names = configured.split(",") if configured is not None else [
+        ep.name for ep in entry_points(group="vllm.general_plugins")
+    ]
+    return ",".join(name for name in names if name != "swift_uembed")
 
 
 def gpu_id(value):
@@ -112,13 +136,18 @@ def generation_batch(micro, resample):
 
 
 def plan(stage, tier, model, run, phase, examples=None, *, micro_batch=None,
-         resample=False, isolated_size=None, overrides=None):
+         resample=False, isolated_size=None, overrides=None, engine=None):
     if examples is None:
         examples = sum((SMOKE if stage == "smoke" else QUOTAS).values())
     model = Path(model).resolve()
     check_planner_path(model)
     split, steps, save = CONFIG["stages"][stage]
+    engine = resolve_engine(engine)
     args = dict(CONFIG["base"], **CONFIG[phase])
+    if phase == "grpo":
+        args["use_vllm"] = "true" if engine == "vllm" else "false"
+        if engine == "vllm":
+            args.update(CONFIG["vllm"])
     base_micro = micro_batch or CONFIG["default_micro_batch"]
     micro = base_micro
     if phase == "grpo" and overrides:
@@ -169,8 +198,10 @@ def plan(stage, tier, model, run, phase, examples=None, *, micro_batch=None,
         "image_tokens": tokens,
         "steps": steps,
         "sft_examples": examples,
-        "engine": "transformers",
+        "engine": engine if phase == "grpo" else "transformers",
     }
+    if phase == "sft" and engine != "transformers":
+        meta["grpo_engine"] = engine
     if overrides:
         # Preserve the planned GRPO configuration across SFT preemptions.
         meta.update(grpo_overrides=overrides, base_micro_batch=base_micro)
@@ -206,7 +237,7 @@ def experiment_name(run, phase):
 
 
 def create_run(base, tier, job, resume, init_from_sft=None, *, micro_batch=None,
-               isolate_sft=False, resample=False, overrides=None):
+               isolate_sft=False, resample=False, overrides=None, engine=None):
     now = datetime.now(timezone(timedelta(hours=8)))
     label = os.getenv("SWANLAB_EXPERIMENT_NAME", "")
     tag = re.sub(r"[^\w-]+", "-", label)[:32].strip("-_")
@@ -229,6 +260,7 @@ def create_run(base, tier, job, resume, init_from_sft=None, *, micro_batch=None,
         raise FileExistsError(f"Could not allocate a unique run name for {prefix}")
     info = {
         "run_name": run.name,
+        "grpo_engine": resolve_engine(engine),
         "micro_batch": micro,
         "grpo_micro_batch": grpo_micro,
         "grpo_rank": overrides.get("grpo_rank", CONFIG["base"]["lora_rank"]),
@@ -335,12 +367,16 @@ def launch(phase, args, meta, preview):
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(ROOT), env.get("PYTHONPATH"))))
     env.pop("NPROC_PER_NODE", None)
     env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    preview_keys = ["CUDA_VISIBLE_DEVICES", "IMAGE_MAX_TOKEN_NUM"]
+    if phase == "grpo" and meta["engine"] == "vllm":
+        env["VLLM_PLUGINS"] = vllm_plugins()
+        preview_keys.append("VLLM_PLUGINS")
     if preview:
         print(
             shlex.join(
                 [
                     f"{k}={env[k]}"
-                    for k in ("CUDA_VISIBLE_DEVICES", "IMAGE_MAX_TOKEN_NUM")
+                    for k in preview_keys
                 ]
                 + cmd
             )
@@ -440,12 +476,13 @@ def complete_groups(path, lines, multiple):
 
 class BatchOptions(TypedDict):
     micro_batch: int
+    engine: str
     overrides: dict[str, int]
     isolate_sft: bool
     resample: bool
 
 
-def batch_options(profile, micro_batch, isolate_sft, resample, overrides=None) -> BatchOptions:
+def batch_options(profile, micro_batch, isolate_sft, resample, overrides=None, engine=None) -> BatchOptions:
     saved = profile.get("base_micro_batch") or profile.get("training", {}).get("per_device_train_batch_size")
     previous = profile.get("grpo_overrides", {})
     if saved and any(previous.get(k) != v for k, v in (overrides or {}).items()):
@@ -453,6 +490,7 @@ def batch_options(profile, micro_batch, isolate_sft, resample, overrides=None) -
     if saved and micro_batch and int(saved) != micro_batch:
         raise ValueError("Resume mismatch: per_device_train_batch_size")
     return BatchOptions(
+        engine=resolve_engine(engine, profile),
         micro_batch=micro_batch or int(saved or CONFIG["default_micro_batch"]),
         overrides=previous or overrides or {},
         isolate_sft=isolate_sft or profile.get("isolate_sft", False),
@@ -461,7 +499,7 @@ def batch_options(profile, micro_batch, isolate_sft, resample, overrides=None) -
 
 
 def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_from_sft=None,
-             isolate_sft=False, resample=False, micro_batch=None, overrides=None):
+             isolate_sft=False, resample=False, micro_batch=None, overrides=None, engine=None):
     if resume and init_from_sft:
         raise ValueError("Choose --resume or --init-from-sft")
     check_model(model, preview)
@@ -490,7 +528,8 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
         if state["max_steps"] != profile["steps"] or resume.parent.name != phase:
             raise ValueError("Inconsistent trainer state")
         verify_resume_files(resume)
-        options = batch_options(profile, micro_batch, isolate_sft, resample, overrides)
+        options = batch_options(profile, micro_batch, isolate_sft, resample, overrides, engine)
+        engine = options["engine"]
         overrides = options["overrides"]
         micro_batch = options["micro_batch"]
         isolate_sft = options["isolate_sft"]
@@ -560,10 +599,10 @@ def pipeline(stage, tier, model, run, data, resume=None, preview=False, init_fro
             identity.update(isolated_size=profile["isolated_size"], padding=profile["padding"])
         elif stage == "full":
             print("[PLAN ] Isolated full step count is recalculated after preparing SFT images")
-    sft, sm = plan(stage, tier, model, run, "sft", examples, micro_batch=micro_batch, overrides=overrides)
+    sft, sm = plan(stage, tier, model, run, "sft", examples, micro_batch=micro_batch, overrides=overrides, engine=engine)
     grpo, gm = plan(
         stage, tier, model, run, "grpo", examples, micro_batch=micro_batch,
-        resample=resample, isolated_size=identity.get("isolated_size"), overrides=overrides,
+        resample=resample, isolated_size=identity.get("isolated_size"), overrides=overrides, engine=engine,
     )
     sm.update(identity)
     gm.update(identity, sft_training=imported["training"] if imported else sm["training"])
@@ -636,6 +675,7 @@ def main():
         "--memory", choices=["auto", *CONFIG["hardware"]], default="auto"
     )
     parser.add_argument("--model", default=os.getenv("MODEL", PLANNER), type=Path)
+    parser.add_argument("--engine", choices=ENGINES, help="GRPO engine (default vllm, inherited on resume)")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
         "--init-from-sft", type=_optional_path, default=os.getenv("INIT_FROM_SFT") or None
@@ -677,13 +717,13 @@ def main():
         tier = available if cli.memory == "auto" else cli.memory
         if int(tier) > int(available):
             raise ValueError(f"GPU only supports the {available} GB profile")
-        options = batch_options(previous, cli.micro_batch, cli.isolate_sft, cli.resample, overrides)
+        options = batch_options(previous, cli.micro_batch, cli.isolate_sft, cli.resample, overrides, cli.engine)
         if cli.dry_run:
             run = base / "preview"
         else:
             run = create_run(base, tier, job, cli.resume, cli.init_from_sft, **options)
         print(
-            f"[INIT ] 4B SFT → GRPO | {cli.stage} | SwanLab={os.getenv('SWANLAB_MODE', 'disabled')} | {run}",
+            f"[INIT ] 4B SFT → GRPO | {cli.stage} | engine={options['engine']} | SwanLab={os.getenv('SWANLAB_MODE', 'disabled')} | {run}",
             flush=True,
         )
         pipeline(

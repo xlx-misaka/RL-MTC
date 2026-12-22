@@ -183,11 +183,43 @@ class Profiles(TestCase):
                     self.assertEqual(cli.generation_batch_size, 16)
                     self.assertAlmostEqual(cli.beta, 0.005)
                     self.assertAlmostEqual(cli.temperature, 1.1)
-                    self.assertFalse(cli.use_vllm)
+                    self.assertTrue(cli.use_vllm)
+                    self.assertEqual(cli.vllm_mode, "colocate")
+                    self.assertEqual(cli.sleep_level, 1)
+                    self.assertEqual(cli.vllm_max_model_len, 4096)
+                    self.assertEqual(cli.vllm_max_num_seqs, 4)
+                    self.assertAlmostEqual(cli.vllm_gpu_memory_utilization, 0.38)
+                    self.assertEqual(json.loads(cli.vllm_limit_mm_per_prompt), {"image": 2, "video": 0})
                     self.assertEqual(cli.max_steps, CONFIG["stages"][stage][1])
                 else:
                     self.assertAlmostEqual(cli.learning_rate, 1e-5)
                     self.assertEqual(meta["steps"], 2 if stage == "smoke" else 125)
+
+    def test_engine_handoff_and_legacy_resume(self):
+        for engine in launcher.ENGINES:
+            for phase in ("sft", "grpo"):
+                args, meta = plan("pilot", "40", PLANNER, Path("out"), phase, engine=engine)
+                self.assertEqual(launcher.batch_options(meta, None, False, False)["engine"], engine)
+                if phase == "sft":
+                    self.assertNotIn("use_vllm", args)
+                    self.assertEqual(meta["engine"], "transformers")
+                if engine == "transformers" and phase == "grpo":
+                    self.assertEqual(args["use_vllm"], "false")
+                    self.assertFalse(CONFIG["vllm"].keys() & args.keys())
+                with self.assertRaisesRegex(ValueError, "Resume mismatch: engine"):
+                    other = "transformers" if engine == "vllm" else "vllm"
+                    launcher.batch_options(meta, None, False, False, engine=other)
+        self.assertEqual(launcher.resolve_engine(None, {"phase": "sft"}), "transformers")
+
+    def test_plugin_filter_is_scoped_to_vllm(self):
+        with patch.dict(os.environ, {"VLLM_PLUGINS": "custom,swift_uembed"}):
+            for engine in launcher.ENGINES:
+                args, meta = plan("smoke", "40", PLANNER, Path("out"), "grpo", engine=engine)
+                with patch("src.train.launch.subprocess.run") as call:
+                    launch("grpo", args, meta, False)
+                self.assertEqual(call.call_args.kwargs["env"]["VLLM_PLUGINS"],
+                                 "custom" if engine == "vllm" else "custom,swift_uembed")
+            self.assertEqual(os.environ["VLLM_PLUGINS"], "custom,swift_uembed")
 
     def test_isolated_full_preserves_question_count(self):
         for micro in (1, 2, 4):

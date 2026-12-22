@@ -30,6 +30,7 @@ RUNTIME_FILES = {
     "src/tests/test_resume.py",
     "src/tests/test_turn.py",
     "src/tests/test_vtool.py",
+    "src/tests/vllm_probe.py",
     "src/train/__init__.py",
     "src/train/checkpoint.py",
     "src/train/demos.py",

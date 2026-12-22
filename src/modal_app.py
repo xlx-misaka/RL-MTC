@@ -19,7 +19,7 @@ import modal
 
 from src.prep.sources import RUNTIME_FILES, SOURCE_DIRS
 from src.weights import PLANNER, READER, check_planner_path
-from src.train.launch import CONFIG as TRAINING_CONFIG, grpo_overrides
+from src.train.launch import CONFIG as TRAINING_CONFIG, grpo_overrides, resolve_engine
 
 APP_NAME = "rl-mtc"
 VOLUME_NAME = "rlmtc-state"
@@ -87,6 +87,7 @@ def build_train_cmd(
     stage: str,
     model: str,
     memory: int = 0,
+    engine: str = "",
 ) -> list[str]:
     check_planner_path(resolve_model_dir(model))
     return [
@@ -97,6 +98,7 @@ def build_train_cmd(
         resolve_model_dir(model),
         "--memory",
         str(memory) if memory else "auto",
+        *(["--engine", resolve_engine(engine)] if engine else []),
     ]
 
 
@@ -296,6 +298,7 @@ def preflight_job(model: str = "4b") -> None:
 def train_job(
     job_id: str,
     stage: str = "smoke",
+    engine: str = "",
     model: str = "4b",
     memory: int = 0,
     image_tokens: int = 0,
@@ -332,7 +335,7 @@ def train_job(
         env["INIT_FROM_SFT"] = init_from_sft
     if resume:
         env["RESUME"] = resume
-    cmd = build_train_cmd(stage, model, memory=memory)
+    cmd = build_train_cmd(stage, model, memory=memory, engine=engine)
     if isolate_sft:
         cmd.append("--isolate-sft")
     if micro_batch:
@@ -440,6 +443,7 @@ def main(
     workers: int = 8,
     revision_4b: str = "",
     stage: str = "smoke",
+    engine: str = "",
     image_tokens: int = 0,
     adapter: str = "",
     split: str = "chart_val",
@@ -474,6 +478,8 @@ def main(
     elif task == "preflight":
         _with_runtime(preflight_job, gpu=gpu, hf_secret=hf_secret).remote(model=model)
     elif task == "train":
+        if engine:
+            resolve_engine(engine)
         if isolate_sft and stage == "smoke":
             raise ValueError("SFT isolation requires pilot or full")
         if resume and init_from_sft:
@@ -495,6 +501,7 @@ def main(
             # Modal replays this same input on preemption. New submissions get a new ID.
             job_id=uuid.uuid4().hex,
             stage=stage,
+            engine=engine,
             model=model,
             memory=memory,
             image_tokens=image_tokens,

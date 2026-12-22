@@ -202,6 +202,17 @@ class ModalAppHelpers(TestCase):
             self.assertTrue(other["isolate_sft"] and other["resample"])
             self.assertNotEqual(args["job_id"], other["job_id"])
 
+    def test_engine_routing(self):
+        with patch.object(self.mod, "_with_runtime") as runtime:
+            with self.assertRaisesRegex(ValueError, "Unknown GRPO engine"):
+                self.mod.main(task="train", engine="invalid")
+            runtime.assert_not_called()
+            for engine in ("vllm", "transformers"):
+                self.mod.main(task="train", stage="pilot", engine=engine)
+                self.assertEqual(runtime.return_value.remote.call_args.kwargs["engine"], engine)
+                cmd = self.mod.build_train_cmd("pilot", "4b", engine=engine)
+                self.assertEqual(cmd[-2:], ["--engine", engine])
+
     def test_grpo_experiments(self):
         with patch.object(self.mod, "_with_runtime") as runtime:
             for bad in ({"grpo_micro_batch": 16}, {"grpo_rank": 12}, {"pilot_steps": 100}):

@@ -39,6 +39,16 @@ opts=(--gpu L40S)
 
 ## 预检和训练
 
+新训练默认启用 vLLM，Modal 根据 GPU 依赖锁自动构建镜像，已有定稿数据无需重新上传。首轮构建可能较慢。回退时给新训练命令加 `--engine transformers`。续训自动沿用原引擎，切换引擎时用 `--init-from-sft` 指向已完成的 SFT 末步。详见[引擎对照](training.md#grpo-生成引擎)。
+
+如需复测速度，[两步测试脚本](../src/tests/vllm_probe.py) 与正式训练共用镜像和参数。以下命令分别计费，需要指定已有 `sft/merged/` 的 Pilot 目录名。测试写入 `/vol/outputs/probes/`，关闭 SwanLab，不保存适配器。
+
+```bash
+parent=20261221-1850-pilot-a758
+"${cli[@]}" run -m src.tests.vllm_probe --parent "$parent" --engine vllm
+"${cli[@]}" run -m src.tests.vllm_probe --parent "$parent" --engine transformers
+```
+
 按顺序逐条提交。先确认 smoke 完成两阶段，再用 pilot 检查显存、耗时和验证集表现。
 L40S 若报告 44.4 GiB，会选择 40 GB 档。参数见 [训练规模与显存](training.md#训练规模与显存)。
 
