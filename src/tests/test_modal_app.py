@@ -190,17 +190,31 @@ class ModalAppHelpers(TestCase):
                 swanlab_secret="swanlab-secret",
                 resume="/vol/outputs/run/sft/checkpoint-32",
             )
-            args = runtime.return_value.remote.call_args.kwargs
+            args = runtime.return_value.spawn.call_args.kwargs
             self.assertEqual(args["swanlab_mode"], "online")
             self.assertEqual(args["memory"], 40)
             self.assertEqual(args["resume"], "/vol/outputs/run/sft/checkpoint-32")
             self.assertEqual(args["stage"], "full")
             self.assertRegex(args["job_id"], r"^[0-9a-f]{32}$")
             self.mod.main(task="train", stage="full", isolate_sft=True, resample=True, micro_batch=2)
-            other = runtime.return_value.remote.call_args.kwargs
+            other = runtime.return_value.spawn.call_args.kwargs
             self.assertEqual(other["micro_batch"], 2)
             self.assertTrue(other["isolate_sft"] and other["resample"])
             self.assertNotEqual(args["job_id"], other["job_id"])
+
+    def test_training_is_durable_and_reports_failures(self):
+        with patch.object(self.mod, "_with_runtime") as runtime, patch("builtins.print") as output:
+            fn = runtime.return_value
+            call = fn.spawn.return_value
+            call.object_id = "fc-example"
+            call.get.side_effect = RuntimeError("trainer failed")
+            with self.assertRaisesRegex(RuntimeError, "trainer failed"):
+                self.mod.main(task="train", stage="pilot")
+            fn.remote.assert_not_called()
+            fn.spawn.assert_called_once()
+            output.assert_called_once_with("[SUBMITTED] pilot | call=fc-example", flush=True)
+            call.get.assert_called_once_with()
+            call.cancel.assert_not_called()
 
     def test_engine_routing(self):
         with patch.object(self.mod, "_with_runtime") as runtime:
@@ -209,7 +223,7 @@ class ModalAppHelpers(TestCase):
             runtime.assert_not_called()
             for engine in ("vllm", "transformers"):
                 self.mod.main(task="train", stage="pilot", engine=engine)
-                self.assertEqual(runtime.return_value.remote.call_args.kwargs["engine"], engine)
+                self.assertEqual(runtime.return_value.spawn.call_args.kwargs["engine"], engine)
                 cmd = self.mod.build_train_cmd("pilot", "4b", engine=engine)
                 self.assertEqual(cmd[-2:], ["--engine", engine])
 
@@ -220,7 +234,7 @@ class ModalAppHelpers(TestCase):
                     self.mod.main(task="train", stage="smoke", **bad)
             runtime.assert_not_called()
             self.mod.main(task="train", stage="pilot", grpo_micro_batch=8, grpo_rank=64, pilot_steps=100)
-            self.assertEqual(runtime.return_value.remote.call_args.kwargs["overrides"],
+            self.assertEqual(runtime.return_value.spawn.call_args.kwargs["overrides"],
                              {"grpo_micro_batch": 8, "grpo_rank": 64, "pilot_steps": 100})
 
     def test_eval_routing(self):

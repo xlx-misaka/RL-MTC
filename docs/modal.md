@@ -58,11 +58,18 @@ L40S 若报告 44.4 GiB，会选择 40 GB 档。参数见 [训练规模与显存
 "${job[@]}" --task train --stage pilot "${opts[@]}"
 ```
 
-正式训练可用 `--detach` 允许本地断开。单次上限 24 小时，读取图片和保存检查点也计费。
+### 关机后继续训练
+
+计划断开终端时，在 `run` 后加 `--detach`。这会让 App 在本地断开后继续存在。[训练入口](../src/modal_app.py) 使用 `.spawn()` 提交云端训练，再用 `.get()` 等待并报告结果。根据 [Modal 调用说明](https://modal.com/docs/guide/function-invocation-methods)，旧版 `.remote()` 同步调用在调用端断开后两分钟内可能被取消。
+
+看到 `[SUBMITTED] pilot | call=fc-...` 或对应阶段的回执后，记录终端中的 App 链接和调用 ID，再断开。仅看到 App 初始化信息时，训练可能还没有提交。以下两条命令按需要选一条。
 
 ```bash
+"${cli[@]}" run --detach -m src.modal_app --task train --stage pilot "${opts[@]}"
 "${cli[@]}" run --detach -m src.modal_app --task train --stage full "${opts[@]}"
 ```
+
+断开后仍会计费，单次训练上限 24 小时。重新连接时可用 `"${cli[@]}" app list` 和 `"${cli[@]}" app logs ap-实际应用ID --tail 30 --timestamps` 确认进度。需要停止时，在 Modal 控制台停止对应 App。此提交逻辑仅适用于 `--task train`。
 
 ### 固定 SFT 做对照
 

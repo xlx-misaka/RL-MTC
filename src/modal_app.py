@@ -495,9 +495,12 @@ def main(
             raise ValueError("Unknown training stage")
         if ":" in gpu and gpu.split(":")[-1] != "1":
             raise ValueError("Training requires one GPU")
-        _with_runtime(
+        # --detach keeps the App alive. A synchronous .remote() input can
+        # still be cancelled when its caller disconnects. Match Modal CLI's
+        # detached function path: submit durably, then wait for the result.
+        call = _with_runtime(
             train_job, gpu=gpu, swanlab_secret=swanlab_secret, hf_secret=hf_secret
-        ).remote(
+        ).spawn(
             # Modal replays this same input on preemption. New submissions get a new ID.
             job_id=uuid.uuid4().hex,
             stage=stage,
@@ -515,6 +518,8 @@ def main(
             swanlab_project=swanlab_project,
             swanlab_name=swanlab_name,
         )
+        print(f"[SUBMITTED] {stage} | call={call.object_id}", flush=True)
+        call.get()
     elif task == "validate":
         if not run_dir:
             raise ValueError("Specify --run-dir from the READY log")
