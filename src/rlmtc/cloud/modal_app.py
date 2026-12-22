@@ -45,6 +45,7 @@ app = modal.App(APP_NAME)
 VOLUME = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
 
 COMMON_ENV = {
+    "RLMTC_ROOT": APP_DIR,
     "PYTHONPATH": f"{APP_DIR}/src",
     "HF_HUB_ENABLE_HF_TRANSFER": "1",
     "PYTHONUNBUFFERED": "1",

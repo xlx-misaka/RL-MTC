@@ -83,6 +83,7 @@ class ModalAppHelpers(TestCase):
             for image in (module.CPU_IMAGE, module.GPU_IMAGE):
                 paths = image.environment["PYTHONPATH"].split(":")
                 self.assertIn(f"{image.source_dir}/src", paths)
+                self.assertEqual(image.environment["RLMTC_ROOT"], image.source_dir)
             for name in (
                 "configs/training.json",
                 "configs/review.json",
