@@ -1,6 +1,6 @@
-# 架构与视觉工具协议 v2
+# 架构与视觉工具协议 v2.1
 
-`rlmtc.train.runner` 按顺序调度两个独立进程：先执行 SFT，再在 CPU 上将 SFT LoRA 合并到基座（`sft/merged/`），最后以合并模型为基座和 KL 参考策略挂载全新 LoRA 启动 GRPO。只训练 4B 的语言层 LoRA，视觉编码器与连接层冻结；8B 仅参与冻结读数器协同评测。
+`rlmtc.train.runner` 默认按顺序调度两个独立进程：先执行 SFT，再在 CPU 上将 SFT LoRA 合并到基座（`sft/merged/`），最后以合并模型为基座和 KL 参考策略挂载全新 LoRA 启动 GRPO。也支持传入 `--from-base` 跳过 SFT 直接从基座启动 GRPO（用于保留原始 CoT 推理能力）。只训练 4B 的语言层 LoRA，视觉编码器与连接层冻结；8B 仅参与冻结读数器协同评测。
 
 ## 训练路线
 
@@ -11,7 +11,7 @@
 | GRPO | `sft/merged/` + `grpo.jsonl`（4,920 题） | GRPO LoRA 检查点 | 自主决策是否及如何调用工具 |
 | 验收 | 基座 / SFT / GRPO | 图像分组配对 bootstrap 区间 | 相对 SFT 的真实准确率增益 |
 
-## 视觉工具协议 v2
+## 视觉工具协议 v2.1
 
 实现位于 [visual.py](../src/rlmtc/tools/visual.py)，ms-swift 插件注册位于 [plugin.py](../src/rlmtc/train/plugin.py)。不接受模型生成的 Python 代码或本地路径。
 
@@ -23,7 +23,7 @@
 ```
 
 - **合法动作**：`box`（红框定位）、`highlight`（半透明高亮）、`keep`（遮挡同轴未选区域），或直接输出 `<answer>...</answer>`。
-- **选区规则（v2）**：每轮最多执行一次工具，`ids` 为 1–8 个不重复且存在的区域标签。图表编辑与 `keep` 必须为单轴；**表格的 `box` / `highlight` 允许同时组合行 `R` 与列 `C`**，用于定位单元格交叉区域。
+- **选区规则（v2.1）**：每轮最多执行一次工具，`ids` 须均为存在的区域标签，重复 ID 自动按首次出现顺序去重；`keep` 限 1–8 个，`box` / `highlight` 限 1–20 个。图表编辑与 `keep` 必须为单轴；**表格的 `box` / `highlight` 允许同时组合行 `R` 与列 `C`**，用于定位单元格交叉区域。
 - **评分器**：提取最后一个合法 `<answer>...</answer>`（容忍标签内 `<` / `>` 及前置简短推理），统一大小写、空白、句末标点与千分位，保留货币符号和百分号语义，支持表格 `"|||"` 多答案无序多重集合匹配。
 
 ## SFT → GRPO 交接

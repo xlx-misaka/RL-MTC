@@ -4,7 +4,7 @@
 
 - 只训练 `Qwen3-VL-4B-Instruct` 的语言层 LoRA（SFT → GRPO），视觉编码器与连接层冻结。
 - 可选的 `Qwen3-VL-8B-Instruct` 仅用于冻结读数器协同评测。
-- 视觉工具协议 v2 支持 `box`、`highlight`、`keep`；表格题在 `box`/`highlight` 下允许同时组合行 `R` 与列 `C`。
+- 视觉工具协议 v2.1 支持 `box`、`highlight`、`keep`；表格题在 `box`/`highlight` 下允许同时组合行 `R` 与列 `C`；重复 ID 自动保序去重，`keep` 限 1–8 个、`box`/`highlight` 限 1–20 个；训练入口支持 `--from-base` 直训 GRPO。
 
 ## 目录结构
 
@@ -53,7 +53,7 @@ PYTHONPATH=src uv run --locked --extra modal modal run --detach -m rlmtc.cloud.m
 
 ## 文档索引
 
-- [架构与工具协议 v2](docs/architecture.md)
+- [架构与工具协议 v2.1](docs/architecture.md)
 - [数据来源、筛选与复现](docs/data.md)
 - [运维手册（训练 / Modal / 评测 / 打包）](docs/operations.md)
 - [仓配双单核验规范](docs/warehouse.md)
