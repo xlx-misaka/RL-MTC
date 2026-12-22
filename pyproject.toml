@@ -58,9 +58,13 @@ src = ["src", "tests", "scripts"]
 select = ["E", "F", "I", "UP", "B"]
 ignore = ["E501"]
 
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["E402"]
+
 [tool.pyright]
 pythonVersion = "3.11"
 venvPath = "."
 venv = ".venv"
 include = ["src", "tests", "scripts"]
 extraPaths = ["src"]
+typeCheckingMode = "standard"

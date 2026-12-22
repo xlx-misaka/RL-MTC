@@ -8,13 +8,13 @@ import os
 import sys
 from pathlib import Path
 
-_SRC = str(Path(__file__).resolve().parents[1] / "src")
-if _SRC not in sys.path:
-    sys.path.insert(0, _SRC)
-
 from accelerate import init_empty_weights
 from safetensors import safe_open
 from transformers import AutoConfig, Qwen3VLForConditionalGeneration
+
+_SRC = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
 
 from rlmtc.config import PLANNER
 

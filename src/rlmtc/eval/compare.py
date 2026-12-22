@@ -41,7 +41,7 @@ def compare(
     rng = random.Random(42)
     samples: list[float] = []
     for _ in range(2000):
-        diffs, counts = zip(*rng.choices(items, k=len(items)))
+        diffs, counts = zip(*rng.choices(items, k=len(items)), strict=True)
         samples.append(100 * sum(diffs) / sum(counts))
     samples.sort()
     print(f"{len(before)} questions on {len(groups)} images")

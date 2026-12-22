@@ -67,7 +67,7 @@ def extract_action(row: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any] |
     focus = raw["focus_areas_bbox"]
     if not focus or any(len(focus[key]) != len(ids) for key in ("x1", "y1", "x2", "y2")):
         return None
-    rects = zip(*(focus[key] for key in ("x1", "y1", "x2", "y2")))
+    rects = zip(*(focus[key] for key in ("x1", "y1", "x2", "y2")), strict=True)
     if Counter(rects) != Counter(tuple(boxes[key][1]) for key in ids):
         return None
     tool = "box" if match["op"] == "draw" else "highlight"

@@ -7,14 +7,14 @@ import os
 import sys
 from pathlib import Path
 
-_SRC = str(Path(__file__).resolve().parents[1] / "src")
-if _SRC not in sys.path:
-    sys.path.insert(0, _SRC)
-
 import torch
 from peft import LoraConfig, get_peft_model
 from PIL import Image
 from transformers import AutoConfig, AutoProcessor, Qwen3VLForConditionalGeneration
+
+_SRC = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
 
 from rlmtc.config import PLANNER
 from rlmtc.eval.inference import build_user_message
@@ -92,7 +92,7 @@ def main() -> None:
     scores = torch.tensor([reward(text, row["solution"]) for text in replies])
     assert scores.tolist() == [1, 0]
     advantage = (scores - scores.mean()) / scores.std(unbiased=False)
-    for reply, adv in zip(replies, advantage):
+    for reply, adv in zip(replies, advantage, strict=True):
         ids = processor.tokenizer(
             reply, add_special_tokens=False, return_tensors="pt"
         ).input_ids
@@ -111,7 +111,7 @@ def main() -> None:
         loss.backward()
     norm = torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True).item()
     optimizer.step()
-    changed = sum(not torch.equal(prev, curr) for prev, curr in zip(before, params))
+    changed = sum(not torch.equal(prev, curr) for prev, curr in zip(before, params, strict=True))
     assert norm > 0 and changed > 0
     print(
         f"Tiny CPU only: two images, rewards {scores.tolist()}, "

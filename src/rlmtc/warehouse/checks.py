@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
 from PIL import Image
@@ -44,7 +43,7 @@ def totals(document: dict[str, Any]) -> dict[tuple[str, Any], Decimal | None]:
         key = (item["sku_code"], item.get("spec"))
         grouped[key].append(None if item.get("issue") else quantity(item.get("qty")))
     return {
-        key: None if None in values else sum(values)
+        key: None if None in values else sum((v for v in values if v is not None), Decimal(0))
         for key, values in grouped.items()
     }
 
@@ -177,7 +176,8 @@ def crop_evidence(
         canvas = Image.new("RGB", (width, height), "white")
         offset_y = 0
         for box in boxes:
-            with image.crop(tuple(box)) as part:
+            left, top, right, bottom = box
+            with image.crop((left, top, right, bottom)) as part:
                 canvas.paste(part, (0, offset_y))
                 offset_y += part.height
         result[side] = (

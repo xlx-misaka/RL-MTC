@@ -241,13 +241,13 @@ def group_metrics(groups: list[list[dict[str, Any]]]) -> dict[str, int | float]:
     tools = ("box", "highlight", "keep")
     edits = [item for item in samples if item["action"] in tools]
     counts = [sum(item["reward"] for item in group) for group in groups]
-    mixed = sum(0 < count < len(group) for count, group in zip(counts, groups))
+    mixed = sum(0 < count < len(group) for count, group in zip(counts, groups, strict=True))
     metrics: dict[str, int | float] = {
         "group/count": len(groups),
         "tool/format_rate": mean(item["format_ok"] for item in samples),
         "group/effective_count": mixed,
         "group/effective_rate": mixed / len(groups),
-        "group/all_correct_rate": mean(count == len(group) for count, group in zip(counts, groups)),
+        "group/all_correct_rate": mean(count == len(group) for count, group in zip(counts, groups, strict=True)),
         "group/all_wrong_rate": mean(count == 0 for count in counts),
     }
     for action in (*tools, "invalid", "direct"):

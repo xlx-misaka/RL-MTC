@@ -17,6 +17,10 @@ jobs:
         run: git diff --check
       - name: Install locked CPU and Modal dependencies
         run: uv sync --locked --extra cpu --extra modal
+      - name: Run Ruff lint
+        run: uvx ruff check src tests scripts
+      - name: Run Pyright typecheck
+        run: uvx pyright --pythonpath .venv/bin/python
       - name: Run unit test suite
         env:
           HF_HUB_OFFLINE: "1"

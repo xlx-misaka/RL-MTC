@@ -25,7 +25,8 @@ from rlmtc.config import (
     validate_batch_boundary,
 )
 from rlmtc.data.package import RUNTIME_FILES, SOURCE_DIRS
-from rlmtc.train.planner import CONFIG as TRAINING_CONFIG, grpo_overrides, resolve_engine
+from rlmtc.train.planner import CONFIG as TRAINING_CONFIG
+from rlmtc.train.planner import GrpoOverrides, grpo_overrides, resolve_engine
 
 APP_NAME = "rl-mtc"
 VOLUME_NAME = "rlmtc-state"
@@ -303,7 +304,7 @@ def train_job(
     resample: bool = False,
     from_base: bool = False,
     micro_batch: int = 0,
-    overrides: dict[str, int | str] | None = None,
+    overrides: GrpoOverrides | None = None,
     swanlab_mode: str = "offline",
     swanlab_project: str = "RL-MTC",
     swanlab_name: str = "",

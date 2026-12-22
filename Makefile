@@ -1,10 +1,18 @@
 PYTHON ?= .venv/bin/python
 ENV = HF_HUB_OFFLINE=1 OMP_NUM_THREADS=3 PYTHONPATH=src
 
-.PHONY: test check check-weights smoke-turn smoke-cpu dry-run kit kit-check clean
+.PHONY: test lint typecheck qa check check-weights smoke-turn smoke-cpu dry-run kit kit-check clean
 
 test:
 	$(ENV) $(PYTHON) -m unittest discover -s tests -t . -v
+
+lint:
+	uvx ruff check src tests scripts
+
+typecheck:
+	uvx pyright --pythonpath $(PYTHON)
+
+qa: lint typecheck test
 
 check:
 	$(ENV) $(PYTHON) scripts/check_dataset.py --swift

@@ -1,6 +1,6 @@
 # RL-MTC
 
-仓配智核 · 基于 Qwen3-VL 与强化学习的视觉工具规划与核单实验框架（v2）。
+仓配智核 · 基于 Qwen3-VL 与强化学习的视觉工具规划与核单实验框架（v2.1）。
 
 - 只训练 `Qwen3-VL-4B-Instruct` 的语言层 LoRA（SFT → GRPO），视觉编码器与连接层冻结。
 - 可选的 `Qwen3-VL-8B-Instruct` 仅用于冻结读数器协同评测。
@@ -11,7 +11,7 @@
 | 路径 | 用途 |
 | --- | --- |
 | `src/rlmtc/config.py` | 路径、模型别名、统一默认值与校验函数 |
-| `src/rlmtc/tools/visual.py` | 视觉工具协议 v2、图像编辑、答案评分与留出校验 |
+| `src/rlmtc/tools/visual.py` | 视觉工具协议 v2.1、图像编辑、答案评分与留出校验 |
 | `src/rlmtc/data/` | 数据抓取（`fetch.py`）、教师提取（`teacher.py`）、SFT 示范（`demos.py`）、构建（`build.py`）、打包与运行时清单（`package.py`） |
 | `src/rlmtc/models/download.py` | 统一的 4B / 8B 权重下载与校验 CLI |
 | `src/rlmtc/train/` | 断点管理（`checkpoint.py`）、规划（`planner.py`）、执行（`runner.py`）、ms-swift 插件（`plugin.py`）、监控（`monitor.py`） |

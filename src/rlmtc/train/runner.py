@@ -30,6 +30,7 @@ from rlmtc.train.checkpoint import (
 )
 from rlmtc.train.planner import (
     CONFIG,
+    GrpoOverrides,
     adapter_identity,
     batch_options,
     build_command,
@@ -62,7 +63,7 @@ def create_run(
     micro_batch: int | None = None,
     isolate_sft: bool = False,
     resample: bool = False,
-    overrides: dict[str, int | str] | None = None,
+    overrides: GrpoOverrides | None = None,
     engine: str | None = None,
     from_base: bool = False,
 ) -> Path:
@@ -70,8 +71,8 @@ def create_run(
     label = os.getenv("SWANLAB_EXPERIMENT_NAME", "")
     tag = re.sub(r"[^\w-]+", "-", label)[:32].strip("-_")
     micro = micro_batch or CONFIG["default_micro_batch"]
-    resolved_overrides = overrides or {}
-    grpo_micro = int(resolved_overrides.get("grpo_micro_batch", micro))
+    resolved_overrides: GrpoOverrides = overrides or {}
+    grpo_micro = resolved_overrides.get("grpo_micro_batch", micro)
     gen_size = generation_batch(grpo_micro, resample)
     prefix = f"{now:%Y%m%d-%H%M}-{base_dir.name}"
     if tag:
@@ -236,7 +237,7 @@ def run_pipeline(
     isolate_sft: bool = False,
     resample: bool = False,
     micro_batch: int | None = None,
-    overrides: dict[str, int | str] | None = None,
+    overrides: GrpoOverrides | None = None,
     engine: str | None = None,
     from_base: bool = False,
 ) -> None:
@@ -325,7 +326,7 @@ def run_pipeline(
             sft_merged=None,
             sft_identity=None,
         )
-        if phase == "grpo":
+        if phase == "grpo" and resume_from is not None:
             validate_resume(resume_from, grpo_meta)
             grpo_args["resume_from_checkpoint"] = resume_from
         grpo_args["model"] = model
@@ -337,13 +338,14 @@ def run_pipeline(
     imported: dict[str, Any] | None = None
     import_identity: dict[str, str] | None = None
     if init_from_sft is not None:
-        imported = json.loads((init_from_sft.parent / "profile.json").read_bytes())
-        if imported.get("phase") != "sft" or init_from_sft.name != f"checkpoint-{imported['steps']}":
+        loaded: dict[str, Any] = json.loads((init_from_sft.parent / "profile.json").read_bytes())
+        if loaded.get("phase") != "sft" or init_from_sft.name != f"checkpoint-{loaded['steps']}":
             raise ValueError("--init-from-sft requires a completed SFT checkpoint")
-        examples = imported["sft_examples"]
-        import_identity = adapter_identity(init_from_sft, imported["steps"])
+        examples = loaded["sft_examples"]
+        import_identity = adapter_identity(init_from_sft, loaded["steps"])
         if preview:
-            identity["base_model"] = imported["base_model"]
+            identity["base_model"] = loaded["base_model"]
+        imported = loaded
 
     if isolate_sft and stage == "smoke":
         raise ValueError("SFT isolation requires pilot or full")
@@ -454,7 +456,7 @@ def run_pipeline(
             sft_merged=str(merged),
             sft_identity=import_identity or adapter_identity(parent, sft_meta["steps"]),
         )
-    if phase == "grpo":
+    if phase == "grpo" and resume_from is not None:
         validate_resume(resume_from, grpo_meta)
         grpo_args["resume_from_checkpoint"] = resume_from
     if preview:

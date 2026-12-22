@@ -110,7 +110,7 @@ def main() -> None:
                 followup_indices: list[int] = []
                 followup_messages: list[list[dict[str, Any]]] = []
                 followup_images: list[list[Image.Image]] = []
-                for idx, (row, im, first) in enumerate(zip(batch, images, first_outputs)):
+                for idx, (row, im, first) in enumerate(zip(batch, images, first_outputs, strict=True)):
                     boxes = regions(row)
                     call = None if args.direct else parse(first, boxes)
                     calls.append(call)
@@ -133,10 +133,10 @@ def main() -> None:
                     second_per_item = (time.perf_counter() - second_start) / len(
                         followup_indices
                     )
-                    for idx, final in zip(followup_indices, followup_outputs):
+                    for idx, final in zip(followup_indices, followup_outputs, strict=True):
                         finals[idx] = final
 
-                for row, first, final, call in zip(batch, first_outputs, finals, calls):
+                for row, first, final, call in zip(batch, first_outputs, finals, calls, strict=True):
                     elapsed = first_per_item + (second_per_item if call is not None else 0.0)
                     record = {
                         "id": row["id"],

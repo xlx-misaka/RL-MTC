@@ -77,7 +77,7 @@ def plan_rows(
             start = time.perf_counter()
             first_outputs = generate(messages_list, [[image] for image in images])
             elapsed = (time.perf_counter() - start) / len(chunk)
-        for row, first in zip(chunk, first_outputs):
+        for row, first in zip(chunk, first_outputs, strict=True):
             call = parse(first, regions(row))
             record = {"id": row["id"], "first": first, "tool": call, "seconds": elapsed}
             _write_record(dest, record)
@@ -91,7 +91,10 @@ def read_row(
     plan: tuple[str, dict[str, Any] | None, float] | None = None,
     direct: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    first, call, elapsed = plan or (None, None, 0.0)
+    if plan is not None:
+        first, call, elapsed = plan
+    else:
+        first, call, elapsed = None, None, 0.0
     start = time.perf_counter()
     if call:
         with apply_edit(image, regions(row), call) as edited:
@@ -102,7 +105,7 @@ def read_row(
         final = predict(generate, reader_prompt(row, None), [image])
     return _make_record(
         row,
-        first if plan else final,
+        first if first is not None else final,
         final,
         call,
         elapsed + (time.perf_counter() - start),
@@ -126,7 +129,7 @@ def _run_direct_chunk(
         [[images[pos]] for pos in missing],
     )
     elapsed = (time.perf_counter() - start) / len(missing)
-    for pos, final in zip(missing, outputs):
+    for pos, final in zip(missing, outputs, strict=True):
         row = rows[chunk_indices[pos]]
         record = _make_record(row, final, final, None, elapsed)
         results["direct"].append(record)
@@ -188,7 +191,7 @@ def _run_group_chunk(
             ]
             outputs = reader(messages, img_batches)
             elapsed = (time.perf_counter() - start) / len(items)
-            for (pos, row, plan, _), final in zip(items, outputs):
+            for (pos, row, plan, _), final in zip(items, outputs, strict=True):
                 pending[pos] = _make_record(
                     row,
                     plan["first"],

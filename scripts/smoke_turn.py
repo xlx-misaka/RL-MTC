@@ -7,10 +7,6 @@ import os
 import sys
 from pathlib import Path
 
-_SRC = str(Path(__file__).resolve().parents[1] / "src")
-if _SRC not in sys.path:
-    sys.path.insert(0, _SRC)
-
 from accelerate import Accelerator
 from swift.infer_engine.protocol import (
     ChatCompletionResponse,
@@ -23,6 +19,10 @@ from swift.infer_engine.protocol import (
 from swift.rl_core.data import OnPolicySample
 from swift.rollout import run_multi_turn
 from transformers import AutoProcessor
+
+_SRC = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
 
 from rlmtc.config import PLANNER
 from rlmtc.train.plugin import ReFocusReward, ReFocusTurn
@@ -76,7 +76,7 @@ def main() -> None:
         RequestConfig(),
         2,
     )
-    for sample, output, turns in zip(samples, outputs, (2, 1)):
+    for sample, output, turns in zip(samples, outputs, (2, 1), strict=True):
         sample.apply_rollout_output(rollout_output=output)
         assert len(sample.images) == len(sample.response_token_ids) == turns
         assert sample.rollout_infos["num_turns"] == turns

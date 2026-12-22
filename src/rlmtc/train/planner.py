@@ -19,10 +19,18 @@ CONFIG = load_training_config()
 PLUGIN_PATH = Path(__file__).with_name("plugin.py")
 
 
+class GrpoOverrides(TypedDict, total=False):
+    grpo_micro_batch: int
+    grpo_rank: int
+    pilot_steps: int
+    grpo_lr: str
+    grpo_beta: str
+
+
 class BatchOptions(TypedDict):
     micro_batch: int
     engine: str
-    overrides: dict[str, int | str]
+    overrides: GrpoOverrides
     isolate_sft: bool
     resample: bool
     from_base: bool
@@ -114,7 +122,7 @@ def grpo_overrides(
     pilot_steps: int = 0,
     grpo_lr: str = "",
     grpo_beta: str = "",
-) -> dict[str, int | str]:
+) -> GrpoOverrides:
     choices = {
         "grpo_micro_batch": (grpo_micro_batch, (1, 2, 4, 8)),
         "grpo_rank": (grpo_rank, (32, 64)),
@@ -125,9 +133,13 @@ def grpo_overrides(
     for key, (value, allowed) in choices.items():
         if value and value not in allowed:
             raise ValueError(f"--{key.replace('_', '-')} must be one of {allowed}")
-    result: dict[str, int | str] = {
-        key: value for key, (value, _) in choices.items() if value
-    }
+    result: GrpoOverrides = {}
+    if grpo_micro_batch:
+        result["grpo_micro_batch"] = grpo_micro_batch
+    if grpo_rank:
+        result["grpo_rank"] = grpo_rank
+    if pilot_steps:
+        result["pilot_steps"] = pilot_steps
     lr_text = str(grpo_lr).strip()
     if lr_text:
         try:
@@ -165,7 +177,7 @@ def build_plan(
     micro_batch: int | None = None,
     resample: bool = False,
     isolated_size: int | None = None,
-    overrides: dict[str, int | str] | None = None,
+    overrides: GrpoOverrides | None = None,
     engine: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     from rlmtc.train.checkpoint import record_settings
@@ -184,15 +196,16 @@ def build_plan(
     base_micro = micro_batch or CONFIG["default_micro_batch"]
     micro = base_micro
     if phase == "grpo" and overrides:
-        micro = int(overrides.get("grpo_micro_batch", micro))
-        steps = int(overrides.get("pilot_steps", steps))
-        if "grpo_rank" in overrides:
-            rank = int(overrides["grpo_rank"])
+        if (override_micro := overrides.get("grpo_micro_batch")) is not None:
+            micro = override_micro
+        if (override_steps := overrides.get("pilot_steps")) is not None:
+            steps = override_steps
+        if (rank := overrides.get("grpo_rank")) is not None:
             args.update(lora_rank=rank, lora_alpha=2 * rank)
-        if "grpo_lr" in overrides:
-            args["learning_rate"] = str(overrides["grpo_lr"])
-        if "grpo_beta" in overrides:
-            args["beta"] = str(overrides["grpo_beta"])
+        if (lr := overrides.get("grpo_lr")) is not None:
+            args["learning_rate"] = lr
+        if (beta := overrides.get("grpo_beta")) is not None:
+            args["beta"] = beta
     effective_batch = args.pop("effective_batch_size")
     if phase == "grpo" and stage == "smoke":
         effective_batch = 32
@@ -382,14 +395,14 @@ def batch_options(
     micro_batch: int | None,
     isolate_sft: bool,
     resample: bool,
-    overrides: dict[str, int | str] | None = None,
+    overrides: GrpoOverrides | None = None,
     engine: str | None = None,
     from_base: bool = False,
 ) -> BatchOptions:
     saved = profile.get("base_micro_batch") or profile.get("training", {}).get(
         "per_device_train_batch_size"
     )
-    previous = profile.get("grpo_overrides", {})
+    previous: GrpoOverrides = profile.get("grpo_overrides", {})
     if saved and any(previous.get(key) != value for key, value in (overrides or {}).items()):
         raise ValueError("Resume mismatch: GRPO options. Use --init-from-sft for a new experiment.")
     if saved and micro_batch and int(saved) != micro_batch:

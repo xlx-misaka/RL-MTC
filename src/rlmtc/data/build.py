@@ -149,10 +149,10 @@ def _build_tables(out_dir: Path, raw_dir: Path) -> list[dict[str, Any]]:
                     "type": "table",
                     "figure_bbox": record["table_bbox"],
                     "columns_bbox": dict(
-                        zip(map(str, record["column_headers"]), record["columns_bbox"])
+                        zip(map(str, record["column_headers"]), record["columns_bbox"], strict=False)
                     ),
                     "row_starters": dict(
-                        zip(map(str, record["row_starters"]), record["rows_bbox"])
+                        zip(map(str, record["row_starters"]), record["rows_bbox"], strict=False)
                     ),
                 }
                 entries.append(
@@ -187,7 +187,7 @@ def has_valid_box(metadata: dict[str, Any]) -> bool:
         return False
     for field in ("x_values_bbox", "y_values_bbox"):
         boxes = metadata[field]
-        for x1, y1, x2, y2 in zip(*(boxes[key] for key in ("x1", "y1", "x2", "y2"))):
+        for x1, y1, x2, y2 in zip(*(boxes[key] for key in ("x1", "y1", "x2", "y2")), strict=True):
             if x1 < x2 and y1 < y2:
                 return True
     return False

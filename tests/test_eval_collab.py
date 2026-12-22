@@ -103,7 +103,7 @@ class Collaboration(TestCase):
             def generate(messages_list, images_list):
                 self.assertEqual(len(messages_list), len(images_list))
                 outputs = []
-                for msgs, imgs in zip(messages_list, images_list):
+                for msgs, imgs in zip(messages_list, images_list, strict=True):
                     text = msgs[0]["content"][-1]["text"]
                     if model == "4B":
                         if adapter and ("q0" in text or "q2" in text):
@@ -178,7 +178,7 @@ class Collaboration(TestCase):
 
             def generate(messages_list, images_list):
                 outputs = []
-                for msgs, imgs in zip(messages_list, images_list):
+                for msgs, imgs in zip(messages_list, images_list, strict=True):
                     text = msgs[0]["content"][-1]["text"]
                     if model == "4B":
                         if adapter and ("q0" in text or "q2" in text):

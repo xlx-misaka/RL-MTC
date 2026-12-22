@@ -285,17 +285,12 @@ class Profiles(TestCase):
         self.assertEqual(meta["steps"], 30)
         self.assertEqual(args["learning_rate"], "1e-5")
         self.assertEqual(args["beta"], "0.001")
-        for bad in (
-            {"grpo_lr": "0"},
-            {"grpo_lr": "-1e-5"},
-            {"grpo_lr": "1e-2"},
-            {"grpo_lr": "nan"},
-            {"grpo_beta": "-0.1"},
-            {"grpo_beta": "1.5"},
-            {"grpo_beta": "inf"},
-        ):
+        for bad_lr in ("0", "-1e-5", "1e-2", "nan"):
             with self.assertRaises(ValueError):
-                planner.grpo_overrides("pilot", **bad)
+                planner.grpo_overrides("pilot", grpo_lr=bad_lr)
+        for bad_beta in ("-0.1", "1.5", "inf"):
+            with self.assertRaises(ValueError):
+                planner.grpo_overrides("pilot", grpo_beta=bad_beta)
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             model = root / "model"

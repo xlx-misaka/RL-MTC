@@ -12,11 +12,11 @@ from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from PIL import Image
+
 _SRC = str(Path(__file__).resolve().parents[1] / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
-
-from PIL import Image
 
 from rlmtc import CONFIG_DIR
 from rlmtc.data.demos import QUOTAS, load_annotations
@@ -97,7 +97,7 @@ def check_demos(data_dir: Path, full: bool = False) -> None:
             assert len(messages) == 4 and len(example["images"]) == 2
             boxes = json.loads(row["region_map"])
             call = parse(messages[1]["content"], boxes)
-            assert call == {"tool": record["action"], "ids": record["ids"]}
+            assert call is not None and call == {"tool": record["action"], "ids": record["ids"]}
             with (
                 Image.open(example["images"][0]) as source,
                 Image.open(example["images"][1]) as edit,
@@ -172,7 +172,9 @@ def check(data_dir: Path, use_swift: bool, full: bool = False) -> None:
         for op in ("box", "highlight", "keep"):
             text = json.dumps({"tool": op, "ids": [first_id]})
             with Image.open(path) as image:
-                expected = apply_edit(image, boxes, parse(text, boxes))
+                call = parse(text, boxes)
+                assert call is not None
+                expected = apply_edit(image, boxes, call)
                 assert expected.size == image.size
             if scheduler is not None:
                 from swift.infer_engine.protocol import (

@@ -127,7 +127,7 @@ def regions(row: dict[str, Any]) -> dict[str, list[Any]]:
         for axis in ("x", "y"):
             boxes = metadata[f"{axis}_values_bbox"]
             for index, coords in enumerate(
-                zip(*(boxes[key] for key in ("x1", "y1", "x2", "y2")))
+                zip(*(boxes[key] for key in ("x1", "y1", "x2", "y2")), strict=True)
             ):
                 labels = metadata[f"{axis}_values"]
                 text = labels[index] if index < len(labels) else f"position {index + 1}"

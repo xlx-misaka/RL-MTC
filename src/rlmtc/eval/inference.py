@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 import types
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from rlmtc.config import DEFAULT_EVAL_BATCH_SIZE
 from rlmtc.train.checkpoint import (
@@ -72,8 +72,9 @@ def patch_vision_conv3d(model: Any) -> int:
             continue
         if hasattr(module, "_orig_conv3d_forward"):
             continue
+        module_any = cast(Any, module)
         orig_forward = module.forward
-        module._orig_conv3d_forward = orig_forward
+        module_any._orig_conv3d_forward = orig_forward
 
         def _linear_forward(self, x, _orig=orig_forward):
             if tuple(x.shape[2:]) == self.kernel_size:
@@ -85,7 +86,7 @@ def patch_vision_conv3d(model: Any) -> int:
                 return out.view(x.shape[0], self.out_channels, 1, 1, 1)
             return _orig(x)
 
-        module.forward = types.MethodType(_linear_forward, module)
+        module_any.forward = types.MethodType(_linear_forward, module)
         patched += 1
     return patched
 
@@ -120,7 +121,7 @@ def load_generator(
 
     print(
         f"[DEVICE] {torch.cuda.get_device_name()} | threads={torch.get_num_threads()} "
-        f"| dtype={model.dtype} | attention={model.config._attn_implementation} "
+        f"| dtype={model.dtype} | attention={getattr(model.config, '_attn_implementation', 'unknown')} "
         f"| conv3d_patched={patched}",
         flush=True,
     )
