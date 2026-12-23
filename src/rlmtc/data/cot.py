@@ -158,7 +158,7 @@ def _make_vllm_runner(
 ):
     os.environ.setdefault("VLLM_PLUGINS", vllm_plugins())
     from transformers import AutoProcessor
-    from vllm import LLM, SamplingParams
+    from vllm import LLM, SamplingParams  # type: ignore[import-not-found]
 
     max_pixels = image_tokens * 32 * 32
     processor = AutoProcessor.from_pretrained(model_dir, local_files_only=True)
