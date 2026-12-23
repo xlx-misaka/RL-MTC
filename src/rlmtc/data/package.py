@@ -75,6 +75,7 @@ KIT_DOCS = frozenset(
         ".python-version",
         "docs/architecture.md",
         "docs/data.md",
+        "docs/experiments.md",
         "docs/operations.md",
         "docs/warehouse.md",
     }

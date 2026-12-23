@@ -21,7 +21,7 @@
 | `configs/` | 集中管理训练超参、复核清单、表格留出、8B 清单与仓单提示词 |
 | `scripts/` | 启动脚本与离线/模型检查脚本（`train.sh`、`check_dataset.py`、`check_weights.py`、`smoke_turn.py`、`smoke_cpu_step.py`） |
 | `tests/` | 独立单元测试套件（不打入 Modal 运行镜像） |
-| `docs/` | 架构、数据、统一运维手册与仓单说明 |
+| `docs/` | 架构、数据、实验记录、统一运维手册与仓单说明 |
 
 ## 快速开始
 
@@ -55,6 +55,7 @@ PYTHONPATH=src uv run --locked --extra modal modal run --detach -m rlmtc.cloud.m
 
 - [架构与工具协议 v2.1](docs/architecture.md)
 - [数据来源、筛选与复现](docs/data.md)
+- [实验记录与评测结果](docs/experiments.md)
 - [运维手册（训练 / Modal / 评测 / 打包）](docs/operations.md)
 - [仓配双单核验规范](docs/warehouse.md)
 
