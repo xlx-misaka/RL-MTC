@@ -4,8 +4,8 @@
 
 ## P0｜立刻收尾（零算力成本）
 
-- [ ] **提交并推送文档更新**：提交 `docs/experiments.md`、`docs/todo.md`、`README.md` 与 `src/rlmtc/data/package.py`，确认 GitHub Actions CI 保持绿勾。
-- [ ] **准备部署包（如选 AutoDL）**：执行 `make kit && make kit-check` 生成 `dist/rlmtc-kit.tar` 与 `.sha256` 校验文件。
+- [x] **提交并推送文档更新**：提交 `docs/experiments.md`、`docs/todo.md`、`README.md` 与 `src/rlmtc/data/package.py`，确认 GitHub Actions CI 保持绿勾。
+- [x] **准备部署包（如选 AutoDL）**：执行 `make kit && make kit-check` 生成 `dist/rlmtc-kit.tar` 与 `.sha256` 校验文件。
 
 ## P1｜核心闭环：正式测试集评测（`chart_test` + `table_test`）
 
