@@ -26,9 +26,9 @@ ANSWER_INSTRUCTION = (
     "You may reason briefly, then give the final short answer in <answer>...</answer>."
 )
 READER_ANSWER_INSTRUCTION = (
-    "Reason briefly in 1 to 3 concise sentences showing the key values and any "
-    "arithmetic step, then put ONLY the final short answer inside <answer>...</answer> "
-    "(do not add % or extra units unless the question or chart explicitly requires them)."
+    "You may reason step by step as needed, then put ONLY the final short answer "
+    "inside <answer>...</answer> (do not add % or extra units unless the question "
+    "explicitly asks for them)."
 )
 TOOL_RULE = """You are a visual inspection planner. You may answer directly or make ONE visual edit to inspect the image more clearly.
 

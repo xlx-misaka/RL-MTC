@@ -32,11 +32,12 @@ class Collaboration(TestCase):
                     ]
                 self.assertNotIn("PRIVATE", text)
                 self.assertIn("do not add %", text)
+                self.assertNotIn("1 to 3 concise sentences", text)
                 if len(images[0]) == 2:
                     self.assertIn("March", text)
                     self.assertIn("cross-check", text)
-                    self.assertIn("zoomed visual evidence crop", text)
-                    self.assertNotEqual(images[0][0].size, images[0][1].size)
+                    self.assertIn('applying "box"', text)
+                    self.assertEqual(images[0][0].size, images[0][1].size)
                     return ["<answer>SECRET</answer>"]
                 self.assertNotIn("March", text)
                 return ["<answer>other</answer>"]
@@ -318,3 +319,51 @@ class Collaboration(TestCase):
                 for line in (out / "rl_text.jsonl").read_text(encoding="utf-8").splitlines()
             ]
             self.assertEqual(resumed, ["q0", "q1", "q2"])
+
+    def test_zoom_edit_mode(self):
+        def loader(model, adapter, tokens, length):
+            def generate(messages, images):
+                text = messages[0][0]["content"][-1]["text"]
+                if model == "4B":
+                    return ['{"tool":"box","ids":["R1"]}']
+                if len(images[0]) == 2:
+                    self.assertIn("zoomed visual evidence crop", text)
+                    self.assertNotEqual(images[0][0].size, images[0][1].size)
+                    return ["<answer>hit</answer>"]
+                return ["<answer>miss</answer>"]
+
+            return generate
+
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            Image.new("RGB", (10, 10), "white").save(data / "i.png")
+            row = {
+                "id": "one",
+                "images": ["i.png"],
+                "source": "test",
+                "solution": "hit",
+                "messages": [{"content": "<image>Value?"}],
+                "metadata": {
+                    "type": "table",
+                    "columns_bbox": {},
+                    "row_starters": {"Row": {"x1": 1, "y1": 1, "x2": 8, "y2": 8}},
+                },
+            }
+            (data / "chart_val.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+            out = data / "results"
+            args = Namespace(
+                data=data,
+                split="chart_val",
+                limit=0,
+                out=out,
+                planner="4B",
+                reader="8B",
+                adapter="rl",
+                image_tokens=768,
+                max_new_tokens=1024,
+                batch_size=1,
+                edit_mode="zoom",
+            )
+            evaluate(args, loader)
+            summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["rl"]["accuracy"], 1.0)

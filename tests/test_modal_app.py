@@ -278,7 +278,7 @@ class ModalAppHelpers(TestCase):
                     self.assertIn("models/Qwen3-VL-4B-Instruct", cmd)
                     self.assertIn("--edit-mode", cmd)
                     self.assertEqual(args["max_new_tokens"], 1024)
-                    self.assertEqual(args["edit_mode"], "zoom")
+                    self.assertEqual(args["edit_mode"], "overlay")
                     self.assertNotIn("--direct", cmd)
                     self.assertIn("outputs/collab/chart_val", cmd)
                 else:
@@ -301,11 +301,11 @@ class ModalAppHelpers(TestCase):
             self.mod.main(task="validate", run_dir="outputs/run/grpo", limit=0)
             self.assertEqual(runtime.return_value.spawn.call_args.kwargs["limit"], 0)
             self.mod.main(
-                task="collab", model="4b", reader="8b", text_ablation=True, edit_mode="overlay"
+                task="collab", model="4b", reader="8b", text_ablation=True, edit_mode="zoom"
             )
             args = runtime.return_value.spawn.call_args.kwargs
             self.assertTrue(args["text_ablation"])
-            self.assertEqual(args["edit_mode"], "overlay")
+            self.assertEqual(args["edit_mode"], "zoom")
             with self.assertRaisesRegex(ValueError, "edit-mode"):
                 self.mod.main(task="collab", model="4b", reader="8b", edit_mode="invalid")
 

@@ -693,5 +693,6 @@ class VisualTools(TestCase):
         zoom_p = reader_prompt(row, call, include_edit=True, edit_mode="zoom")
         for text in (direct_p, text_p, overlay_p, zoom_p):
             self.assertIn("do not add % or extra units", text)
+            self.assertNotIn("1 to 3 concise sentences", text)
         self.assertIn("zoomed visual evidence crop", zoom_p)
         self.assertIn('applying "box"', overlay_p)

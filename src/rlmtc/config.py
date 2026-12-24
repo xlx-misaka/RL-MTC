@@ -19,8 +19,8 @@ DEFAULT_IMAGE_TOKENS = 768
 DEFAULT_EVAL_BATCH_SIZE = 4
 DEFAULT_MAX_NEW_TOKENS = 512
 DEFAULT_COLLAB_MAX_NEW_TOKENS = 1024
-COLLAB_EDIT_MODES: tuple[str, ...] = ("zoom", "overlay")
-DEFAULT_COLLAB_EDIT_MODE = "zoom"
+COLLAB_EDIT_MODES: tuple[str, ...] = ("overlay", "zoom")
+DEFAULT_COLLAB_EDIT_MODE = "overlay"
 DEFAULT_VALIDATE_LIMIT = 128
 ENGINES: tuple[str, ...] = ("vllm", "transformers")
 
