@@ -76,7 +76,6 @@ KIT_DOCS = frozenset(
         "docs/architecture.md",
         "docs/data.md",
         "docs/experiments.md",
-        "docs/todo.md",
         "docs/operations.md",
         "docs/warehouse.md",
     }

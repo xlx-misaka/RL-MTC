@@ -56,7 +56,7 @@ PYTHONPATH=src uv run --locked --extra modal modal run --detach -m rlmtc.cloud.m
 - [架构与工具协议 v2.1](docs/architecture.md)
 - [数据来源、筛选与复现](docs/data.md)
 - [实验记录与评测结果](docs/experiments.md)
-- [待办清单与后续计划](docs/todo.md)
+- [最终实验汇报 PPT](docs/assets/rlmtc_final_report.pptx)
 - [运维手册（训练 / Modal / 评测 / 打包）](docs/operations.md)
 - [仓配双单核验规范](docs/warehouse.md)
 
