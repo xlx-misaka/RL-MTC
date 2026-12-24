@@ -42,6 +42,11 @@ RUNTIME_FILES = frozenset(
         "src/rlmtc/data/fetch.py",
         "src/rlmtc/data/package.py",
         "src/rlmtc/data/teacher.py",
+        "src/rlmtc/demo/__init__.py",
+        "src/rlmtc/demo/server.py",
+        "src/rlmtc/demo/static/index.html",
+        "src/rlmtc/demo/store.py",
+        "src/rlmtc/demo/warehouse_sim.py",
         "src/rlmtc/eval/__init__.py",
         "src/rlmtc/eval/collab.py",
         "src/rlmtc/eval/compare.py",
@@ -60,7 +65,10 @@ RUNTIME_FILES = frozenset(
         "src/rlmtc/train/plugin.py",
         "src/rlmtc/train/runner.py",
         "src/rlmtc/warehouse/__init__.py",
+        "src/rlmtc/warehouse/backends.py",
         "src/rlmtc/warehouse/checks.py",
+        "src/rlmtc/warehouse/library.py",
+        "src/rlmtc/warehouse/pipeline.py",
     }
 )
 SOURCE_DIRS = frozenset(

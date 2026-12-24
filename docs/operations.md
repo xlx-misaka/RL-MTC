@@ -113,11 +113,31 @@ PYTHONPATH=src uv run --locked --extra gpu python -m rlmtc.eval.collab \
 - 评测日志：`[DEVICE]` 应包含 `conv3d_patched=1`；`[DECODE]` 分别输出 `prep`、`transfer`、`generate` 耗时。
 - SwanLab 离线补传：`uv run --locked --extra gpu swanlab sync <swanlog/run-xxx>`。
 
-## 6. 打包 AutoDL 部署套件
+## 6. 打包 AutoDL 部署套件与启动双模型 Web 演示台
 
 ```bash
+# 生成轻量部署套件 dist/rlmtc-kit.tar + .sha256
 make kit
 make kit-check
+
+# 启动「仓配核单」Web 工作台（本机默认离线模式秒开；AutoDL 24GB+ 可直接选本地 GPU 权重）
+make demo
+# 若在远端 AutoDL 启动，使用 SSH 端口转发到本地浏览器打开 http://localhost:7860：
+# ssh -N -L 7860:127.0.0.1:7860 -p <端口> root@<主机>
 ```
 
-生成 `dist/rlmtc-kit.tar` 与 `.sha256`（含源码、配置、锁文件、文档与 `data/vtool_autodl.tar`，不含模型权重、测试、输出与密钥）。部署机校验后解压至 `data/vtool/` 即可按第 2 节启动。
+部署机校验解压 `rlmtc-kit.tar` 至 `data/vtool/` 后即可按第 2 节或第 4 节执行训练与全量评测。
+
+## 7. CoT-SFT 示范合成与归档复现
+
+```bash
+# 生成拒绝采样 CoT-SFT（需 GPU + vLLM）
+PYTHONPATH=src uv run --locked --extra gpu python -m rlmtc.data.cot \
+  --in data/vtool/sft_short.jsonl --out data/vtool/sft.jsonl \
+  --report data/vtool/sft_cot_report.json
+
+# 完整零重训还原（GitHub + dist/ 两份归档包）
+sha256sum -c rlmtc-data-and-experiments-v2.1.tar.gz.sha256 rlmtc-core-loras-v2.1.tar.gz.sha256
+tar -xzf rlmtc-data-and-experiments-v2.1.tar.gz
+tar -xzf rlmtc-core-loras-v2.1.tar.gz
+```

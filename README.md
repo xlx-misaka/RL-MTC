@@ -1,10 +1,20 @@
 # RL-MTC
 
-仓配智核 · 基于 Qwen3-VL 与强化学习的视觉工具规划与核单实验框架（v2.1）。
+仓配智核 · 基于 Qwen3-VL 与强化学习的视觉工具规划与双模型仓配核单系统（v2.1）。
 
-- 只训练 `Qwen3-VL-4B-Instruct` 的语言层 LoRA（SFT → GRPO），视觉编码器与连接层冻结。
-- 可选的 `Qwen3-VL-8B-Instruct` 仅用于冻结读数器协同评测。
+- 只训练 `Qwen3-VL-4B-Instruct` 的语言层 LoRA（CoT-SFT → Full GRPO），视觉编码器与连接层冻结。
+- 冻结的 `Qwen3-VL-8B-Instruct` 用于协同读数消融与仓配双单初读/独立盲审。
 - 视觉工具协议 v2.1 支持 `box`、`highlight`、`keep`；表格题在 `box`/`highlight` 下允许同时组合行 `R` 与列 `C`；重复 ID 自动保序去重，`keep` 限 1–8 个、`box`/`highlight` 限 1–20 个；训练入口支持 `--from-base` 直训 GRPO。
+
+## 核心实测成绩（AutoDL RTX 5090 BF16，零无效调用）
+
+| 评测集 | 最优模型 | 准确率 | 关键增量 / 对比 |
+| --- | --- | ---: | --- |
+| `chart_test` (n=826) | `GRPO-354`（单模型） | **76.88%** | `+28.57 pp` vs Base（显著），**反超冻结 8B 直答 `+12.11 pp`**（1.28 s/题） |
+| `table_test` (n=304) | `GRPO-354`（单模型） | **65.13%** | `+9.54 pp` vs Base（显著），`vTabFact 86.76%` |
+| `chart_test` 协同消融 | `Base / GRPO-50` + 8B | **69.98% / 69.13%** | 纯编辑图增益 **`+6.66 pp` / `+4.96 pp`**（CI 严格 `> 0`，显著） |
+
+完整分析与统计检验见 [实验记录与评测总报告](docs/experiments.md) 与 [12 页最终汇报 PPT](docs/assets/rlmtc_final_report.pptx)。
 
 ## 目录结构
 
@@ -12,30 +22,35 @@
 | --- | --- |
 | `src/rlmtc/config.py` | 路径、模型别名、统一默认值与校验函数 |
 | `src/rlmtc/tools/visual.py` | 视觉工具协议 v2.1、图像编辑、答案评分与留出校验 |
-| `src/rlmtc/data/` | 数据抓取（`fetch.py`）、教师提取（`teacher.py`）、SFT 示范（`demos.py`）、构建（`build.py`）、打包与运行时清单（`package.py`） |
+| `src/rlmtc/data/` | 抓取（`fetch.py`）、教师提取（`teacher.py`）、示范（`demos.py`）、CoT 拒绝采样（`cot.py`）、构建（`build.py`）、打包清单（`package.py`） |
 | `src/rlmtc/models/download.py` | 统一的 4B / 8B 权重下载与校验 CLI |
-| `src/rlmtc/train/` | 断点管理（`checkpoint.py`）、规划（`planner.py`）、执行（`runner.py`）、ms-swift 插件（`plugin.py`）、监控（`monitor.py`） |
-| `src/rlmtc/eval/` | 推理加载与 Conv3d 提速（`inference.py`）、状态缓存（`state.py`）、单模型（`single.py`）、8B 协同（`collab.py`）、选点（`validate.py`）、配对比较（`compare.py`） |
+| `src/rlmtc/train/` | 断点（`checkpoint.py`）、规划（`planner.py`）、执行（`runner.py`）、ms-swift 插件（`plugin.py`）、监控（`monitor.py`） |
+| `src/rlmtc/eval/` | 推理与 Conv3d 提速（`inference.py`）、状态缓存（`state.py`）、单模型（`single.py`）、8B 协同（`collab.py`）、选点（`validate.py`）、配对检验（`compare.py`） |
+| `src/rlmtc/warehouse/` | 仓配核单规则与裁剪（`checks.py`）、多后端视觉客户端（`backends.py`）、5 阶段编排引擎与台账 CLI（`pipeline.py`） |
+| `src/rlmtc/demo/` | 「仓配核单」Web 工作台（`server.py`、`store.py`、`warehouse_sim.py`、`static/index.html`） |
 | `src/rlmtc/cloud/modal_app.py` | Modal 无服务器 GPU/CPU 任务入口 |
-| `src/rlmtc/warehouse/checks.py` | 仓配双单核验规则与证据裁剪 |
 | `configs/` | 集中管理训练超参、复核清单、表格留出、8B 清单与仓单提示词 |
-| `scripts/` | 启动脚本与离线/模型检查脚本（`train.sh`、`check_dataset.py`、`check_weights.py`、`smoke_turn.py`、`smoke_cpu_step.py`） |
+| `scripts/` | 启动脚本与离线/模型检查脚本 |
 | `tests/` | 独立单元测试套件（不打入 Modal 运行镜像） |
-| `docs/` | 架构、数据、实验记录、统一运维手册与仓单说明 |
+| `docs/` | 架构、数据、实验总报告、运维手册、仓配系统说明与汇报 PPT |
 
 ## 快速开始
 
 ```bash
-# 1. 本地离线测试与检查
-make test
+# 1. 启动「仓配核单」双模型 Web 工作台（默认离线秒开，支持切换 API / 本地 GPU）
+make demo
+# 访问 http://localhost:7860
+
+# 2. 本地离线质量验收（Ruff + Pyright + 单元测试）
+make qa
 make check
 make dry-run
 
-# 2. 单卡训练（默认 smoke → pilot → full）
+# 3. 单卡训练（默认 smoke → pilot → full）
 bash scripts/train.sh smoke
 bash scripts/train.sh pilot
 
-# 3. Modal 云端提交（详见 docs/operations.md）
+# 4. Modal 云端提交（详见 docs/operations.md）
 PYTHONPATH=src uv run --locked --extra modal modal run --detach -m rlmtc.cloud.modal_app \
   --task train --stage pilot --gpu L40S --memory 40
 ```
@@ -54,11 +69,11 @@ PYTHONPATH=src uv run --locked --extra modal modal run --detach -m rlmtc.cloud.m
 ## 文档索引
 
 - [架构与工具协议 v2.1](docs/architecture.md)
-- [数据来源、筛选与复现](docs/data.md)
-- [实验记录与评测结果](docs/experiments.md)
+- [数据工程、筛选与校验报告](docs/data.md)
+- [实验记录与评测总报告](docs/experiments.md)
 - [最终实验汇报 PPT](docs/assets/rlmtc_final_report.pptx)
-- [运维手册（训练 / Modal / 评测 / 打包）](docs/operations.md)
-- [仓配双单核验规范](docs/warehouse.md)
+- [运维手册（训练 / Modal / 评测 / 演示 / 打包）](docs/operations.md)
+- [仓配双单核验系统](docs/warehouse.md)
 
 ## 参考与许可
 

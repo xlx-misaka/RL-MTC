@@ -1,8 +1,21 @@
-# 实验记录与评测结果
+# 实验记录与评测总报告
 
-本文档汇总 RL-MTC 在 `Qwen3-VL-4B-Instruct` 上的全部已完成实验、CoT-SFT 示范数据合成统计、训练过程分析与验证集评测结果（协议 v1 → v2.0 → v2.1）。
+本文档汇总 RL-MTC 在 `Qwen3-VL-4B-Instruct` 上的全部已完成实验、CoT-SFT 示范数据合成统计、训练过程分析、验证集演进、P1 正式测试集（1,130 题）与 P2 冻结 `Qwen3-VL-8B-Instruct` 协同消融报告（协议 v1 → v2.0 → v2.1）。
 
-> 通用训练/评测口径：`NVIDIA L40S`（44.4 GiB BF16）、`--memory 40`（`image_tokens=768`）、`max_length=4096`、`lora_rank=32` / `lora_alpha=64`（仅训练语言层，冻结视觉编码器与连接层）；验证集统一使用 `--batch-size 4`、`--max-new-tokens 512`。
+- **关联文档**：[数据工程报告](data.md) · [架构与协议 v2.1](architecture.md) · [运维手册](operations.md) · [仓配双单核验系统](warehouse.md) · [12 页最终汇报 PPT](assets/rlmtc_final_report.pptx)
+- **离线完整归档（`dist/`，已 `.gitignore`）**：`rlmtc-data-and-experiments-v2.1.tar.gz`（328 MB）+ `rlmtc-core-loras-v2.1.tar.gz`（1.3 GB），配合 GitHub 仓库即可零重训还原全部评测与报告。
+
+> 通用训练/评测口径：`NVIDIA L40S`（44.4 GiB BF16）、`--memory 40`（`image_tokens=768`）、`max_length=4096`、`lora_rank=32` / `lora_alpha=64`（仅训练语言层，冻结视觉编码器与连接层）；验证集与测试集统一使用 `--batch-size 4`、`--max-new-tokens 512`。
+
+## 0. 核心成果一页总览
+
+| 维度 | 核心指标 | 对比基线 / 显著性 | 关键结论 |
+| --- | ---: | --- | --- |
+| CoT-SFT 数据合成 | **`84.15%`**（1,683/2,000） | 均长 `23.6 → 213.0` 字符 | 解除短答案推理坍塌，梯度峰值降 `3.7×` |
+| `chart_test` (n=826) | **`76.88%`**（`GRPO-354`） | **`+28.57 pp`** vs Base（显著） | **4B 反超冻结 8B 直答 `+12.11 pp`**，仅 `1.28 s/题` |
+| `table_test` (n=304) | **`65.13%`**（`GRPO-354`） | **`+9.54 pp`** vs Base（显著） | `vTabFact 86.76%`、`vWTQ_syn 100.00%`，零无效调用 |
+| 8B 协同纯视觉增益 | **`+6.66 pp`** / **`+4.96 pp`** | CI 严格 `> 0`（统计显著） | 文字提示无增益（`-1.45/-0.61 pp`），视觉锚定有效 |
+| 工程与质量验收 | **Ruff 0 / Pyright 0 / CI 绿** | 72+ 项单元测试全通过 | 全部 11 份权重与 12,430 条预测已本地校验 |
 
 ## 1. 实验总台账（均已 `FINISHED`）
 

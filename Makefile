@@ -1,7 +1,7 @@
 PYTHON ?= .venv/bin/python
 ENV = HF_HUB_OFFLINE=1 OMP_NUM_THREADS=3 PYTHONPATH=src
 
-.PHONY: test lint typecheck qa check check-weights smoke-turn smoke-cpu dry-run kit kit-check clean
+.PHONY: test lint typecheck qa check check-weights smoke-turn smoke-cpu dry-run kit kit-check demo clean
 
 test:
 	$(ENV) $(PYTHON) -m unittest discover -s tests -t . -v
@@ -34,6 +34,9 @@ kit:
 
 kit-check:
 	PYTHONPATH=src $(PYTHON) -m rlmtc.data.package --check
+
+demo:
+	$(ENV) $(PYTHON) -m rlmtc.demo.server
 
 clean:
 	find . -type d -name '__pycache__' -prune -exec rm -rf {} +

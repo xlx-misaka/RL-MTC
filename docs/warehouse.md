@@ -1,35 +1,84 @@
-# 仓配双单核验规范
+# 仓配双单核验系统
 
-本模块用于基于可信外部区域标注核对出库单与实收明细；公开图表/表格协同评测不代表真实仓单准确率。
+本模块实现完整的 **「仓配核单」5 阶段双模型协作系统**（8B 初读 → 确定性规则比对 → 4B 视觉工具取证 → 8B 独立盲审 → `reconcile()` 终审工单 + 持久化审计台账），界面遵循中期汇报 [warehouse_system_deck.pptx](assets/warehouse_system_deck.pptx) 第 8–10 页的极简业务风格，并升级接入 **Qwen3-VL-8B + Qwen3-VL-4B (GRPO-50)** 双模型协作架构。
+
+> 声明：公开图表/表格协同评测不代表真实仓单准确率；真实生产核单须结合可信外部区域标注、零锚定盲审与人工兜底。
+
+## 模块结构
 
 - 中文提示词模板：[configs/warehouse_prompts.json](../configs/warehouse_prompts.json)
-- 规则与裁剪实现：[src/rlmtc/warehouse/checks.py](../src/rlmtc/warehouse/checks.py)
+- 确定性规则与裁剪实现：[src/rlmtc/warehouse/checks.py](../src/rlmtc/warehouse/checks.py)
+- 持久化单据素材库管理：[src/rlmtc/warehouse/library.py](../src/rlmtc/warehouse/library.py)
+- 多后端视觉模型客户端：[src/rlmtc/warehouse/backends.py](../src/rlmtc/warehouse/backends.py)
+- 5 阶段编排引擎、台账与 CLI：[src/rlmtc/warehouse/pipeline.py](../src/rlmtc/warehouse/pipeline.py)
+- Web 工作台与内置单据渲染：[src/rlmtc/demo/server.py](../src/rlmtc/demo/server.py)、[src/rlmtc/demo/warehouse_sim.py](../src/rlmtc/demo/warehouse_sim.py)
 
-## 流程
+## 本地持久化单据素材库（`data/warehouse/`）
 
-1. **8B 初读**：对出库单和实收明细使用 `extract` 模板，保留逐行记录与单号前导零。
-2. **规则比对**：调用 `totals(document)` 按 `(sku_code, spec)` 分组求和；数量异常/缺失置 `None`，缺 SKU 或重复/非法行号抛出 `ValueError` 转人工。
-3. **4B 取证**：支持四个独立工具：`crop_sku_rows`、`zoom_qty_cell`（放大 2 倍，首框须为表头）、`collect_multi_rows`（须选全同目标全部 ID）、`crop_order_no`。由 `crop_evidence()` 基于可信标注裁剪双侧证据。
-4. **8B 盲审**：用 `blind_prompt(target, anomaly, tool)` 构造不含预测值的请求；调用 `reconcile(target, preliminary, audit, order_number=...)` 严格核对双方读数、行合计与判定状态，不一致或异常一律输出 `manual_review`。
+服务启动时自动将 7 笔内置待核调拨单落盘至 `data/warehouse/builtin/<01..07>/`（含 `outbound.png`、`received.png`、`regions.json`、`meta.json`），且不覆盖用户手工替换的 PNG。Web 端通过顶栏「**素材库**」支持缩略图总览、新增入库、替换编辑与删除，自定义单据持久化至 `data/warehouse/custom/<doc_id>/`（已被 `.gitignore` 排除）。
 
-## 裁剪示例
+常用 REST API：
+- `GET /api/warehouse/cases`：列出所有自定义与内置待核调拨单（含缩略图 URL 与坐标标注状态）
+- `POST /api/warehouse/cases`：上传双单图片与可选 `regions.json` 并持久化入库（返回 `201`）
+- `PUT /api/warehouse/case/{id}`：编辑自定义单据元数据、替换图片或更新标注
+- `DELETE /api/warehouse/case/{id}`：永久删除自定义单据（内置单据返回 `400` 保护）
+- `DELETE /api/warehouse/runs/{run_id}` / `DELETE /api/warehouse/runs`：删除单条或清空核单台账
 
-```python
-from PIL import Image
-from rlmtc.warehouse.checks import crop_evidence
+## 5 阶段闭环流程
 
-outbound = Image.new("RGB", (640, 480), "white")
-received = Image.new("RGB", (640, 480), "white")
-regions = {
-    "P1": {
-        "target": "SKU-42/M",
-        "tool": "zoom_qty_cell",
-        "outbound": [[400, 40, 490, 70], [400, 200, 490, 232]],
-        "received": [[380, 60, 470, 90], [380, 160, 470, 196]],
-    }
-}
-pair = crop_evidence(outbound, received, "SKU-42/M", {"tool": "zoom_qty_cell", "ids": ["P1"]}, regions)
-assert pair["outbound"].size == (180, 124)
+1. **视觉解析专家（`Qwen3-VL-8B-Instruct`）**：对出库单和实收明细使用 `extract` 模板，保留逐行记录与单号前导零；JSON 解析失败则整单转人工复核。
+2. **规则对账引擎（`totals()`）**：按 `(sku_code, spec)` 分组求和；数量异常/缺失置 `None`，缺 SKU 或重复/非法行号抛出 `ValueError` 转人工；单号严格按原样字符串比较，冲突时暂停本批次核对。
+3. **视觉取证规划器（`Qwen3-VL-4B · GRPO-50`）**：支持四个独立工具：`crop_sku_rows`、`zoom_qty_cell`（放大 2 倍，首框须为表头）、`collect_multi_rows`（须选全同目标全部 ID）、`crop_order_no`。由 `crop_evidence()` 基于可信标注裁剪双侧证据；若违反协议或未提供标注，自动安全拦截或降级复核。
+4. **独立盲审专家（`Qwen3-VL-8B-Instruct`）**：用 `blind_prompt(target, anomaly, tool)` 构造不含初读预测值的零锚定隔离请求，避免锚定偏见。
+5. **确定性终审引擎（`reconcile()`）与归档**：严格核对双方读数、行合计与判定状态，不一致或异常一律输出 `manual_review`，并将原图、证据图与 `report.json` 持久化到 `outputs/warehouse_runs/<run_id>/`。
+
+## 7 笔内置待核调拨单
+
+所有单据统一采用 `华东智慧总仓` 出库、`2026-12-24` 制单日期与连续调拨单号 `TR-00261224-001`–`TR-00261224-007`（保留前导零）。工作台首屏不剧透异常类型，启动双智能体核验后自动揭示差异、冲突或遮挡。
+
+| 编号 | 待核调拨单 | 调拨单号 | 核验覆盖能力 |
+| --- | --- | --- | --- |
+| `01` | `TR-00261224-001 · 杭州城西分仓`（默认） | `TR-00261224-001` | 2 项一致、2 项数量差异、1 项墨迹污损与跨行乱序，综合调度裁剪与 2× 放大取证 |
+| `02` | `TR-00261224-002 · 杭州西湖分仓` | `TR-00261224-002` | 实收数字热敏偏淡，`zoom_qty_cell` 2× 带表头放大核清少收 6 件 |
+| `03` | `TR-00261224-003 · 宁波北仑分仓` | `TR-00261224-003` | 实收多发 4 件，`zoom_qty_cell` 2× 带表头放大核清并阻断漏记账风险 |
+| `04` | `TR-00261224-004 · 苏州园区分仓` | `TR-00261224-004` | 双单 4 项商品行序完全打乱，按规格精确对齐并通过 `crop_sku_rows` 复核零误报 |
+| `05` | `TR-00261224-005 · 南京冷链分仓` | `TR-00261224-005` | 出库 `15+25` vs 实收 `10+18+12`，`collect_multi_rows` 全量拼接放行 |
+| `06` | `TR-00261224-006 · 无锡太湖分仓` | `TR-00261224-006` ≠ `060` | 明细一致但单号末两位颠倒，`crop_order_no` 取证并暂停本批次 |
+| `07` | `TR-00261224-007 · 城南包装分仓` | `TR-00261224-007` | `BOX-L` 实收件数被牛皮纸封签完全遮挡，`crop_sku_rows` 零脑补留存证据转人工 |
+
+## 启动 Web 工作台与切换后端
+
+```bash
+make demo
+# 访问 http://localhost:7860
 ```
 
-单侧输出像素上限为 3,200 万；坐标越界、目标错配或缺少一侧均抛出 `ValueError`，调用方应转人工复核。
+点击右上角状态胶囊可切换三种后端（同一套界面无缝切换）：
+
+1. **离线演示 / 试跑模式（默认）**：本机零显存秒开；规则比对、裁剪放大、盲审校验与台账落盘均为真实代码运行，模型 JSON 输出采用内置示例。
+2. **OpenAI 兼容 API（本机可真跑上传双单）**：填入百炼 DashScope（`https://dashscope.aliyuncs.com/compatible-mode/v1`）、Ollama（`http://127.0.0.1:11434/v1`）或自建 vLLM 地址与密钥。
+3. **本地 GPU 真实权重（AutoDL / Modal 24 GB+）**：直接串行加载 `Qwen3-VL-8B-Instruct` 与 `outputs/full/full-cot-v2.1/grpo/checkpoint-50` 真跑；亦支持可选 `load_in_4bit=True`（需额外安装 `bitsandbytes`）。
+
+## 命令行（CLI）调用
+
+```bash
+# 1. 对接 OpenAI 兼容 API（本机即可真跑，无需大显存 GPU）
+PYTHONPATH=src .venv/bin/python -m rlmtc.warehouse.pipeline \
+  --outbound path/to/outbound.png \
+  --received path/to/received.png \
+  --regions path/to/regions.json \
+  --backend openai \
+  --planner-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+  --reader-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+  --api-key "$DASHSCOPE_API_KEY" \
+  --planner-model qwen-vl-plus \
+  --reader-model qwen-vl-max
+
+# 2. 本地单卡 GPU（AutoDL / Modal 24GB+ 跑我们训好的 4B LoRA + 8B）
+PYTHONPATH=src uv run --no-sync python -m rlmtc.warehouse.pipeline \
+  --outbound path/to/outbound.png \
+  --received path/to/received.png \
+  --regions path/to/regions.json \
+  --backend local_hf \
+  --adapter outputs/full/full-cot-v2.1/grpo/checkpoint-50
+```
