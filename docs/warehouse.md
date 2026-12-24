@@ -1,6 +1,6 @@
 # 仓配双单核验系统
 
-本模块实现完整的 **「仓配核单」5 阶段双模型协作系统**（8B 初读 → 确定性规则比对 → 4B 视觉工具取证 → 8B 独立盲审 → `reconcile()` 终审工单 + 持久化审计台账），界面遵循中期汇报 [warehouse_system_deck.pptx](assets/warehouse_system_deck.pptx) 第 8–10 页的极简业务风格，并升级接入 **Qwen3-VL-8B + Qwen3-VL-4B (GRPO-50)** 双模型协作架构。
+本模块实现完整的 **「仓配核单」5 阶段双模型协作系统**（`Qwen3-VL-8B-Instruct` 初读 → 确定性规则比对 → `Qwen3-VL-4B · GRPO-50` 视觉工具取证 → `Qwen3-VL-8B-Instruct` 独立盲审 → `reconcile()` 终审工单 + 持久化审计台账），界面遵循中期汇报 [warehouse_system_deck.pptx](assets/warehouse_system_deck.pptx) 第 8–10 页的极简业务风格，并升级接入 **Qwen3-VL-8B-Instruct + Qwen3-VL-4B · GRPO-50** 双模型协作架构。
 
 > 声明：公开图表/表格协同评测不代表真实仓单准确率；真实生产核单须结合可信外部区域标注、零锚定盲审与人工兜底。
 
@@ -15,13 +15,13 @@
 
 ## 本地持久化单据素材库（`data/warehouse/`）
 
-服务启动时自动将 7 笔内置待核调拨单落盘至 `data/warehouse/builtin/<01..07>/`（含 `outbound.png`、`received.png`、`regions.json`、`meta.json`），且不覆盖用户手工替换的 PNG。Web 端通过顶栏「**素材库**」支持缩略图总览、新增入库、替换编辑与删除，自定义单据持久化至 `data/warehouse/custom/<doc_id>/`（已被 `.gitignore` 排除）。
+服务启动时自动将 7 笔示例待核调拨单落盘至 `data/warehouse/builtin/<01..07>/`（含 `outbound.png`、`received.png`、`regions.json`、`meta.json`），且不覆盖用户手工替换的 PNG。Web 端通过左侧可折叠「**单据素材库**」边栏支持搜索、`全部 / 示例单据 / 我的上传` 筛选、`+ 上传单据` 弹窗新增、替换编辑与删除，自定义单据持久化至 `data/warehouse/custom/<doc_id>/`（已被 `.gitignore` 排除）。
 
 常用 REST API：
-- `GET /api/warehouse/cases`：列出所有自定义与内置待核调拨单（含缩略图 URL 与坐标标注状态）
-- `POST /api/warehouse/cases`：上传双单图片与可选 `regions.json` 并持久化入库（返回 `201`）
+- `GET /api/warehouse/cases`：列出所有自定义与示例待核调拨单（含缩略图 URL 与坐标标注状态）
+- `POST /api/warehouse/cases`：上传双单图片与可选 `regions.json` 并持久化保存（返回 `201`）
 - `PUT /api/warehouse/case/{id}`：编辑自定义单据元数据、替换图片或更新标注
-- `DELETE /api/warehouse/case/{id}`：永久删除自定义单据（内置单据返回 `400` 保护）
+- `DELETE /api/warehouse/case/{id}`：永久删除自定义单据（示例单据返回 `400` 保护）
 - `DELETE /api/warehouse/runs/{run_id}` / `DELETE /api/warehouse/runs`：删除单条或清空核单台账
 
 ## 5 阶段闭环流程
@@ -32,7 +32,7 @@
 4. **独立盲审专家（`Qwen3-VL-8B-Instruct`）**：用 `blind_prompt(target, anomaly, tool)` 构造不含初读预测值的零锚定隔离请求，避免锚定偏见。
 5. **确定性终审引擎（`reconcile()`）与归档**：严格核对双方读数、行合计与判定状态，不一致或异常一律输出 `manual_review`，并将原图、证据图与 `report.json` 持久化到 `outputs/warehouse_runs/<run_id>/`。
 
-## 7 笔内置待核调拨单
+## 7 笔示例待核调拨单
 
 所有单据统一采用 `华东智慧总仓` 出库、`2026-12-24` 制单日期与连续调拨单号 `TR-00261224-001`–`TR-00261224-007`（保留前导零）。工作台首屏不剧透异常类型，启动双智能体核验后自动揭示差异、冲突或遮挡。
 
@@ -53,9 +53,9 @@ make demo
 # 访问 http://localhost:7860
 ```
 
-点击右上角状态胶囊可切换三种后端（同一套界面无缝切换）：
+点击右上角「**模型配置**」按钮可切换三种后端（同一套界面无缝切换）：
 
-1. **离线演示 / 试跑模式（默认）**：本机零显存秒开；规则比对、裁剪放大、盲审校验与台账落盘均为真实代码运行，模型 JSON 输出采用内置示例。
+1. **离线仿真试跑（默认）**：本机零显存秒开；规则比对、裁剪放大、盲审校验与台账落盘均为真实代码运行，模型 JSON 输出采用预设示例。
 2. **OpenAI 兼容 API（本机可真跑上传双单）**：填入百炼 DashScope（`https://dashscope.aliyuncs.com/compatible-mode/v1`）、Ollama（`http://127.0.0.1:11434/v1`）或自建 vLLM 地址与密钥。
 3. **本地 GPU 真实权重（AutoDL / Modal 24 GB+）**：直接串行加载 `Qwen3-VL-8B-Instruct` 与 `outputs/full/full-cot-v2.1/grpo/checkpoint-50` 真跑；亦支持可选 `load_in_4bit=True`（需额外安装 `bitsandbytes`）。
 

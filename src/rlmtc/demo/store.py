@@ -42,9 +42,9 @@ _SOURCE_LABELS: dict[str, str] = {
 }
 
 _FILTER_LABELS: dict[str, str] = {
-    "visual_rescue_rl": "纯视觉救回",
-    "visual_rescue_base": "Base 视觉救回",
-    "rl_beats_base": "GRPO 胜过 Base",
+    "visual_rescue_rl": "视觉纠错",
+    "visual_rescue_base": "Base 视觉纠错",
+    "rl_beats_base": "RL 优于基座",
     "tool_called": "触发视觉工具",
     "all": "全部题目",
 }

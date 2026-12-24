@@ -1054,7 +1054,7 @@ class WarehouseDemoStore:
         clear_regions: bool = False,
     ) -> dict[str, Any]:
         if case_id in self._samples:
-            raise ValueError("内置标准调拨单不支持通过 Web 表单修改。")
+            raise ValueError("示例单据不支持通过 Web 表单修改。")
         return self.library.update_custom(
             case_id,
             order_no=order_no,
@@ -1069,7 +1069,7 @@ class WarehouseDemoStore:
 
     def delete_custom_case(self, case_id: str) -> str:
         if case_id in self._samples:
-            raise ValueError("内置标准调拨单不可删除。")
+            raise ValueError("示例单据不可删除。")
         return self.library.delete_custom(case_id)
 
     def get_library_run_inputs(

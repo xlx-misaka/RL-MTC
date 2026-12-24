@@ -305,7 +305,6 @@
       background: rgba(255, 255, 255, 0.06); color: var(--faint);
       letter-spacing: 0.2px;
     }
-    .sb-tag.wms { background: rgba(56, 189, 248, 0.11); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.22); }
     .sb-tag.custom { background: var(--c4b-soft); color: #c7d2fe; border: 1px solid var(--c4b-line); }
     .sb-count-txt {
       font-family: var(--mono); font-size: 10.2px; color: var(--faint); flex-shrink: 0;
@@ -869,8 +868,9 @@
       padding: 10px 14px; border-radius: 11px;
       background: rgba(56, 189, 248, 0.06);
       border: 1px solid rgba(56, 189, 248, 0.2);
-      color: #e0f2fe; font-size: 11.8px; line-height: 1.5;
+      color: #e0f2fe; font-size: 11.8px; line-height: 1.6;
     }
+    .b-insight-bar strong { color: #ffffff; font-weight: 700; }
     .b-kpi.p1-peak {
       border-color: var(--ok-line);
       background: linear-gradient(155deg, rgba(52, 211, 153, 0.13), rgba(14, 18, 30, 0.86));
@@ -916,6 +916,12 @@
       border: 1px solid var(--line); border-radius: var(--r-lg);
       padding: 15px;
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), var(--shadow-panel);
+    }
+    .b-filter-desc {
+      margin-top: 7px; padding: 5px 8px; border-radius: 7px;
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      font-size: 10.6px; color: var(--muted); line-height: 1.45;
     }
     .b-queue-search {
       width: 100%; margin-top: 10px; padding: 7px 10px;
@@ -1255,14 +1261,14 @@
           <span class="sb-title">单据素材库</span>
           <span class="sb-count" id="libraryCount">0</span>
         </span>
-        <button class="sb-add-btn" id="openAddModalBtn" type="button">+ 入库</button>
+        <button class="sb-add-btn" id="openAddModalBtn" type="button">+ 上传单据</button>
       </div>
       <div class="sb-controls">
         <input class="sb-search" id="libSearchInput" type="search" placeholder="搜索调拨单号或分仓…">
         <div class="seg" id="libFilters" style="width:100%;">
           <button class="active" data-f="all" type="button" style="flex:1;">全部</button>
-          <button data-f="custom" type="button" style="flex:1;">手工入库</button>
-          <button data-f="builtin" type="button" style="flex:1;">WMS 同步</button>
+          <button data-f="builtin" type="button" style="flex:1;">示例单据</button>
+          <button data-f="custom" type="button" style="flex:1;">我的上传</button>
         </div>
       </div>
       <div class="sb-list" id="libList"></div>
@@ -1451,15 +1457,15 @@
 
       <!-- P1 Single-Model Training Progression -->
       <div class="b-sec-head">
-        <span class="b-sec-title"><span class="dot ok"></span>P1 · 单模型训练演进（Qwen3-VL-4B-Instruct 自身准确率）</span>
-        <span class="mono-pill" style="background:var(--ok-soft); color:var(--ok); border-color:var(--ok-line);">全量测试集 · 零无效调用</span>
+        <span class="b-sec-title"><span class="dot ok"></span>P1 · 专项训练后的小模型亲自答题（Qwen3-VL-4B-Instruct）</span>
+        <span class="mono-pill" style="background:var(--ok-soft); color:var(--ok); border-color:var(--ok-line);">有微调 · 全量测试集 · 零无效调用</span>
       </div>
       <div class="b-kpi-grid" id="bP1Grid"></div>
 
       <!-- P2 Frozen-8B Collaborative Visual Anchoring Ablation -->
       <div class="b-sec-head">
-        <span class="b-sec-title"><span class="dot c4b"></span>P2 · 冻结 Qwen3-VL-8B-Instruct 协同消融（纯视觉编辑 vs 仅文字提示）</span>
-        <span style="font-size:10.8px; color:var(--faint);">同规划器控制变量 · 配对 Bootstrap 95% CI</span>
+        <span class="b-sec-title"><span class="dot c4b"></span>P2 · 未微调的冻结大模型独立答题（Qwen3-VL-8B-Instruct + 4B 画框辅助）</span>
+        <span style="font-size:10.8px; color:var(--faint);">8B 零微调 · 4B 不剧透答案 · 同规划器配对 Bootstrap 95% CI</span>
       </div>
       <div class="b-kpi-grid" id="bKpiGrid"></div>
 
@@ -1470,10 +1476,11 @@
       <div class="bench-grid">
         <div class="glass-card">
           <div class="seg" id="bFilters" style="width:100%;">
-            <button class="active" data-f="visual_rescue_rl" type="button" style="flex:1;">视觉救回</button>
-            <button data-f="rl_beats_base" type="button" style="flex:1;">GRPO胜Base</button>
+            <button class="active" data-f="visual_rescue_rl" type="button" style="flex:1;">视觉纠错</button>
+            <button data-f="rl_beats_base" type="button" style="flex:1;">RL 优于基座</button>
             <button data-f="all" type="button" style="flex:1;">全部</button>
           </div>
+          <div class="b-filter-desc" id="bFilterDesc">-</div>
           <input class="b-queue-search" id="bSearchInput" type="search" placeholder="搜索题目关键词或 ID…">
           <div class="b-queue-meta">
             <div class="b-total-hint" id="bTotalHint">-</div>
@@ -1559,7 +1566,7 @@
     <div class="modal-card" style="width:min(620px, 95vw);">
       <div class="modal-head">
         <div>
-          <h3 id="libModalTitle">新增调拨单入库</h3>
+          <h3 id="libModalTitle">上传自定义调拨单</h3>
           <div class="modal-sub">持久化保存至 data/warehouse/custom/，刷新页面或重启服务不丢失</div>
         </div>
         <button class="btn-glass" id="closeLibraryBtn" type="button">关闭</button>
@@ -1620,7 +1627,7 @@
             </button>
             <button class="mode-card" data-mode="local_hf" type="button">
               <strong>本地 GPU 权重</strong>
-              <span>24GB+ 串行加载 8B + 4B GRPO-50</span>
+              <span>24GB+ 串行加载 Qwen3-VL-8B + 4B GRPO-50</span>
             </button>
           </div>
         </div>
@@ -2286,7 +2293,7 @@
       $("recFileLabel").textContent = "点击选择 PNG / JPG";
       $("outPreviewImg").classList.remove("show");
       $("recPreviewImg").classList.remove("show");
-      $("libModalTitle").textContent = "新增调拨单入库";
+      $("libModalTitle").textContent = "上传自定义调拨单";
       $("saveLibraryBtn").textContent = "保存到单据库并打开";
     }
 
@@ -2314,7 +2321,7 @@
       const depot = c.warehouse_to || (String(c.label || "").split("·")[1] || "").trim() || "-";
       const activeCls = c.id === wh.caseId ? "active" : "";
       const tag = isCustom
-        ? `<span class="sb-tag custom">手工</span>`
+        ? `<span class="sb-tag custom">自传</span>`
         : `<span class="sb-count-txt">${c.counts?.total || 0} 项</span>`;
       const actions = isCustom
         ? `<div class="sb-item-actions">
@@ -2350,7 +2357,7 @@
       const customCnt = wh.cases.filter((c) => c.source === "custom").length;
       const builtinCnt = wh.cases.length - customCnt;
       $("libraryCount").textContent = String(wh.cases.length);
-      $("libCountHint").textContent = `${builtinCnt} WMS · ${customCnt} 手工`;
+      $("libCountHint").textContent = `${builtinCnt} 示例 · ${customCnt} 上传`;
       $("libPathTag").textContent = wh.libDir;
 
       if (!filtered.length) {
@@ -2363,10 +2370,10 @@
       const builtinItems = filtered.filter((c) => c.source !== "custom");
       let html = "";
       if (wh.libFilter === "all" && customItems.length) {
-        html += `<div class="sb-group-label">手工入库 · ${customItems.length}</div>`;
+        html += `<div class="sb-group-label">我的上传 · ${customItems.length}</div>`;
         html += customItems.map((c) => sidebarCardHtml(c, ts)).join("");
         if (builtinItems.length) {
-          html += `<div class="sb-group-label" style="margin-top:4px;">WMS 同步 · ${builtinItems.length}</div>`;
+          html += `<div class="sb-group-label" style="margin-top:4px;">示例单据 · ${builtinItems.length}</div>`;
         }
         html += builtinItems.map((c) => sidebarCardHtml(c, ts)).join("");
       } else {
@@ -2590,16 +2597,18 @@
           <div class="b-kpi-sub">${esc(c.sub)}</div>
         </div>`).join("");
 
-      $("bInsightBar").textContent = bSplit === "chart_test"
-        ? "核心结论：P1 单模型 GRPO-354 达 76.88%（较 Base +28.57 pp，反超冻结 8B 直答 +12.11 pp）；P2 协同消融中，纯文字提示无正向增益（-0.61 pp），而叠加视觉编辑图显著提升 +4.96 pp（GRPO-50）/ +6.66 pp（Base），直接证实视觉锚定机制有效。"
-        : "边界解读：P1 单模型 GRPO-354 在表格集仍提升 +9.54 pp（统计显著）；P2 协同中 GRPO-50 与 Base 差值（-1.32 pp）CI 含 0，系因 GRPO 池表格仅占 3.8%、奖励未针对 8B 联合优化且画框不增加像素清晰度——这直接驱动了仓配核单系统的 2× 放大裁剪（zoom_qty_cell）与确定性终审兜底（reconcile()）。";
+      $("bInsightBar").innerHTML = bSplit === "chart_test"
+        ? "<strong>为什么 P2 双模型（69.13% / 69.98%）低于 P1 单模型（76.88%）？</strong> 两排答题主角不同：P1 是经过专项训练的 4B 亲自答题（48.31% → 76.88%）；P2 是<strong>完全未微调的冻结 8B</strong> 独立答题，且 4B 严禁传答案或推理、只在图上画框辅助——8B 原生裸考仅 64.77%，纯文字提示无效（-0.61 pp），叠加视觉框后显著涨至 <strong>69.13%（+4.96 pp）</strong> / <strong>69.98%（+6.66 pp）</strong>，证明不改大模型参数也能靠纯视觉锚定稳定提分。"
+        : "<strong>跨题型互补与系统升级动因：</strong> 表格在训练池仅占 3.8%，专项训完的 4B 达 <strong>65.13%</strong>（较 Base +9.54 pp 显著），而未微调的冻结 8B 原生底子即达 <strong>72.37%</strong>，体现大模型的通用泛化优势；同时 GRPO-50 与 Base 协同差值（-1.32 pp）CI 含 0，说明单纯画框不增加像素清晰度——这直接驱动仓配核单升级为 <strong>2× 局部裁剪放大（zoom_qty_cell）+ 独立盲审 + 确定性终审（reconcile()）</strong>。";
     }
 
+    const BENCH_FILTER_DESC = {
+      visual_rescue_rl: "直答与仅文字提示均答错，叠加视觉编辑后答对",
+      rl_beats_base: "视觉协同下，GRPO-50 规划答对、Base 4B 规划答错",
+      all: "当前测试集全部题目，可按关键词或题号检索",
+    };
+
     async function loadBench(append = false) {
-      if (!bOverview) {
-        bOverview = await fetchJson("/api/overview");
-      }
-      renderBenchKpis();
       const moreBtn = $("bLoadMoreBtn");
       if (!append) {
         bOffset = 0;
@@ -2610,6 +2619,11 @@
         moreBtn.textContent = "正在加载…";
       }
       try {
+        if (!bOverview) {
+          bOverview = await fetchJson("/api/overview");
+        }
+        renderBenchKpis();
+        $("bFilterDesc").textContent = BENCH_FILTER_DESC[bFilter] || "";
         const qs = new URLSearchParams({ split: bSplit, filter: bFilter, offset: String(bOffset), limit: "40" });
         if (bQuery.trim()) qs.set("q", bQuery.trim());
         const data = await fetchJson(`/api/cases?${qs.toString()}`);
@@ -2617,6 +2631,15 @@
         bLoadedCases = append ? bLoadedCases.concat(incoming) : incoming;
         bTotal = typeof data.total === "number" ? data.total : bLoadedCases.length;
         bOffset = bLoadedCases.length;
+      } catch (e) {
+        if (!append) {
+          $("bTotalHint").textContent = "加载失败";
+          $("bList").innerHTML = `<div style="color:var(--bad); font-size:11.6px; padding:20px 8px; text-align:center;">读取评测列表失败：${esc(e.message)}</div>`;
+          moreBtn.style.display = "none";
+        } else {
+          moreBtn.textContent = "加载失败，点击重试";
+        }
+        return;
       } finally {
         moreBtn.disabled = false;
       }
@@ -2630,7 +2653,7 @@
       $("bList").innerHTML = bLoadedCases.map((c) => {
         const st = c.status || {};
         const rescued = !st.direct && !st.rl_text && st.rl;
-        const rescueChip = rescued ? `<span class="b-rescue-chip">视觉救回</span>` : "";
+        const rescueChip = rescued ? `<span class="b-rescue-chip" title="直答与仅文字均错，叠加视觉编辑后答对">视觉纠错</span>` : "";
         return `
           <button class="b-item ${c.id === bId ? "active" : ""}" data-id="${esc(c.id)}" type="button">
             <div class="b-item-top">
@@ -2702,7 +2725,14 @@
 
     async function openBench(id) {
       bId = id;
-      bDetail = await fetchJson(`/api/case/${bSplit}/${encodeURIComponent(id)}`);
+      try {
+        bDetail = await fetchJson(`/api/case/${bSplit}/${encodeURIComponent(id)}`);
+      } catch (e) {
+        $("bQ").textContent = `加载题目失败：${e.message}`;
+        $("bMeta").textContent = id;
+        $("bCards").innerHTML = "";
+        return;
+      }
       renderBenchDetail();
       $("bList").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.id === id));
     }
@@ -2758,14 +2788,27 @@
       }));
 
       const doQuery = async () => {
+        const btn = $("askToolBtn");
+        const err = $("centerErr");
         const q = $("nlInput").value.trim();
-        const detail = await fetchJson("/api/warehouse/reread", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ case_id: wh.caseId, query: q }),
-        });
-        await selectSku(detail.target, true, 1);
-        playOrchestration(false);
+        err.classList.remove("show");
+        btn.disabled = true;
+        btn.textContent = "复核中…";
+        try {
+          const detail = await fetchJson("/api/warehouse/reread", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ case_id: wh.caseId, query: q }),
+          });
+          await selectSku(detail.target, true, 1);
+          playOrchestration(false);
+        } catch (e) {
+          err.textContent = `复核请求失败：${e.message}`;
+          err.classList.add("show");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "智能取证复核";
+        }
       };
       $("askToolBtn").addEventListener("click", doQuery);
       $("nlInput").addEventListener("keydown", (e) => { if (e.key === "Enter") doQuery(); });
@@ -2842,7 +2885,7 @@
             });
           } else {
             if (!wh.customOut || !wh.customRec) {
-              throw new Error("请同时选择出库单与实收单两张图片后再入库。");
+              throw new Error("请同时选择出库单与实收单两张图片后再保存。");
             }
             const body = {
               order_no: orderNo,

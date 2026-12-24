@@ -12,7 +12,7 @@
 | --- | --- | ---: | --- |
 | `chart_test` (n=826) | `GRPO-354`（单模型） | **76.88%** | `+28.57 pp` vs Base（显著），**反超冻结 8B 直答 `+12.11 pp`**（1.28 s/题） |
 | `table_test` (n=304) | `GRPO-354`（单模型） | **65.13%** | `+9.54 pp` vs Base（显著），`vTabFact 86.76%` |
-| `chart_test` 协同消融 | `Base / GRPO-50` + 8B | **69.98% / 69.13%** | 纯编辑图增益 **`+6.66 pp` / `+4.96 pp`**（CI 严格 `> 0`，显著） |
+| `chart_test` 协同消融 | `Base / GRPO-50` + 冻结 8B（零微调） | **69.98% / 69.13%** | 较 8B 直答 64.77%，纯编辑图增益 **`+6.66 pp` / `+4.96 pp`**（CI 严格 `> 0`，显著） |
 
 完整分析与统计检验见 [实验记录与评测总报告](docs/experiments.md) 与 [12 页最终汇报 PPT](docs/assets/rlmtc_final_report.pptx)。
 
@@ -26,7 +26,7 @@
 | `src/rlmtc/models/download.py` | 统一的 4B / 8B 权重下载与校验 CLI |
 | `src/rlmtc/train/` | 断点（`checkpoint.py`）、规划（`planner.py`）、执行（`runner.py`）、ms-swift 插件（`plugin.py`）、监控（`monitor.py`） |
 | `src/rlmtc/eval/` | 推理与 Conv3d 提速（`inference.py`）、状态缓存（`state.py`）、单模型（`single.py`）、8B 协同（`collab.py`）、选点（`validate.py`）、配对检验（`compare.py`） |
-| `src/rlmtc/warehouse/` | 仓配核单规则与裁剪（`checks.py`）、多后端视觉客户端（`backends.py`）、5 阶段编排引擎与台账 CLI（`pipeline.py`） |
+| `src/rlmtc/warehouse/` | 仓配核单规则与裁剪（`checks.py`）、持久化单据素材库（`library.py`）、多后端视觉客户端（`backends.py`）、5 阶段编排引擎与台账 CLI（`pipeline.py`） |
 | `src/rlmtc/demo/` | 「仓配核单」Web 工作台（`server.py`、`store.py`、`warehouse_sim.py`、`static/index.html`） |
 | `src/rlmtc/cloud/modal_app.py` | Modal 无服务器 GPU/CPU 任务入口 |
 | `configs/` | 集中管理训练超参、复核清单、表格留出、8B 清单与仓单提示词 |
@@ -41,7 +41,7 @@
 make demo
 # 访问 http://localhost:7860
 
-# 2. 本地离线质量验收（Ruff + Pyright + 单元测试）
+# 2. 本地离线质量验收（Ruff + Pyright + 81 项单元测试）
 make qa
 make check
 make dry-run
