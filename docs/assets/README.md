@@ -6,7 +6,8 @@
 
 | 文件 | 说明 | 大小 |
 | --- | --- | --- |
-| [rlmtc_final_report.pptx](rlmtc_final_report.pptx) | RL-MTC 最终汇报幻灯片（12 页） | ~2.5 MB |
+| [仓配智核_RL-MTC_西电杭研院_最终定稿.pptx](仓配智核_RL-MTC_西电杭研院_最终定稿.pptx) | 西电杭研院最终答辩幻灯片（23 页，含同步实测数据与内嵌视频） | ~6.4 MB |
+| [rlmtc_final_report.pptx](rlmtc_final_report.pptx) | RL-MTC 精简汇报幻灯片（12 页） | ~2.5 MB |
 | [warehouse_system_deck.pptx](warehouse_system_deck.pptx) | 仓配核单系统设计与中期汇报幻灯片 | ~1.3 MB |
 
 ## 本地持久化目录（`.gitignore` 排除）

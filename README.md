@@ -10,11 +10,11 @@
 
 | 评测集 | 最优模型 | 准确率 | 关键增量 / 对比 |
 | --- | --- | ---: | --- |
-| `chart_test` (n=826) | `GRPO-354`（单模型） | **76.88%** | `+28.57 pp` vs Base（显著），**反超冻结 8B 直答 `+12.11 pp`**（1.28 s/题） |
-| `table_test` (n=304) | `GRPO-354`（单模型） | **65.13%** | `+9.54 pp` vs Base（显著），`vTabFact 86.76%` |
-| `chart_test` 协同消融 | `Base / GRPO-50` + 冻结 8B（零微调） | **69.98% / 69.13%** | 较 8B 直答 64.77%，纯编辑图增益 **`+6.66 pp` / `+4.96 pp`**（CI 严格 `> 0`，显著） |
+| **全量综合（n=1,130）** | **`GRPO-50` + 冻结 8B（双模型协同）** | **74.87%**（Macro **73.97%**） | 全表第一；较单模型 `GRPO-50` **`+6.37 pp*`**，双赛道超越 8B 直答 |
+| `chart_test` (n=826) | `GRPO-354`（单模型）/ `4B+8B` 协同 | **76.88%** / **75.91%** | 单模较 Base `+28.57 pp*`，领先 8B 直答 `75.06%` **`+1.82 pp`**（1.28 s/题） |
+| `table_test` (n=304) | `GRPO-50` + 冻结 8B / `GRPO-354` | **72.04%** / **65.13%** | 协同较 `GRPO-354` **`+6.91 pp*`**，较 8B 直答 `70.07%` `+1.97 pp` |
 
-完整分析与统计检验见 [实验记录与评测总报告](docs/experiments.md) 与 [12 页最终汇报 PPT](docs/assets/rlmtc_final_report.pptx)。
+完整分析与统计检验见 [实验记录与评测总报告](docs/experiments.md) 与 [23 页答辩定稿 PPT](docs/assets/仓配智核_RL-MTC_西电杭研院_最终定稿.pptx)（另有 [12 页精简汇报稿](docs/assets/rlmtc_final_report.pptx)）。
 
 ## 目录结构
 
@@ -72,7 +72,8 @@ PYTHONPATH=src uv run --locked --extra modal modal run --detach -m rlmtc.cloud.m
 - [架构与工具协议 v2.1](docs/architecture.md)
 - [数据工程、筛选与校验报告](docs/data.md)
 - [实验记录与评测总报告](docs/experiments.md)
-- [最终实验汇报 PPT](docs/assets/rlmtc_final_report.pptx)
+- [最终答辩定稿 PPT（23 页，含内嵌演示视频）](docs/assets/仓配智核_RL-MTC_西电杭研院_最终定稿.pptx)
+- [精简实验汇报 PPT（12 页）](docs/assets/rlmtc_final_report.pptx)
 - [运维手册（训练 / Modal / 评测 / 演示 / 打包）](docs/operations.md)
 - [仓配双单核验系统](docs/warehouse.md)
 

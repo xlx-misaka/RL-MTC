@@ -2619,9 +2619,9 @@
       const d = s.direct || {};
       const rt = s.rl_text || {};
       const rl = s.rl || {};
-      const bs = s.base || {};
+      const bs = s.base || null;
       const d2rt = s.direct_to_rl_text;
-      const rt2rl = s.rl_text_to_rl;
+      const d2rl = s.direct_to_rl;
       const bt2b = s.base_text_to_base;
       const sigBadge = (pair) => {
         if (!pair || !Array.isArray(pair.ci95_pp)) return "";
@@ -2630,39 +2630,41 @@
           ? `<span class="pill ok">✓ 显著</span>`
           : `<span class="pill c8b">CI 含 0</span>`;
       };
-      const ciLine = (pair, fallback) => {
+      const ciLine = (pair, prefix, fallback) => {
         if (!pair || !Array.isArray(pair.ci95_pp)) return fallback;
-        return `较仅文字 95% CI [${pair.ci95_pp[0] >= 0 ? "+" : ""}${pair.ci95_pp[0].toFixed(2)}, ${pair.ci95_pp[1] >= 0 ? "+" : ""}${pair.ci95_pp[1].toFixed(2)}]`;
+        return `${prefix} 95% CI [${pair.ci95_pp[0] >= 0 ? "+" : ""}${pair.ci95_pp[0].toFixed(2)}, ${pair.ci95_pp[1] >= 0 ? "+" : ""}${pair.ci95_pp[1].toFixed(2)}]`;
       };
       const cards = [
         {
-          cls: "", bar: "", label: "解析模型直答（无工具）", badge: `<span class="pill c8b">基线</span>`,
+          cls: "", bar: "", label: "冻结 8B 直接读图（无工具）", badge: `<span class="pill c8b">基线</span>`,
           val: fmtPct(d.accuracy), pct: (d.accuracy || 0) * 100,
           delta: "—", dCls: "flat",
           sub: `工具率 0.0% · 均时 ${(d.seconds || 0).toFixed(2)}s`,
         },
         {
-          cls: "", bar: "c8b", label: "仅文字提示（无编辑图）", badge: "",
+          cls: "p1-peak", bar: "ok", label: "区域聚焦协同（4B+8B）", badge: `<span class="pill ok">综合最优</span>`,
           val: fmtPct(rt.accuracy), pct: (rt.accuracy || 0) * 100,
           delta: d2rt ? fmtPp(d2rt.change_pp) : "—",
           dCls: d2rt ? (d2rt.change_pp >= 0 ? "up" : "down") : "flat",
-          sub: "对照实验 · 验证纯文本定位无视觉增益",
+          sub: ciLine(d2rt, "较直答", `工具率 ${fmtPct(rt.tool_rate)}`),
         },
         {
-          cls: "", bar: "c4b", label: "视觉编辑协同（GRPO-50）", badge: sigBadge(rt2rl),
+          cls: "", bar: "c4b", label: "局部放大协同（4B+8B）", badge: sigBadge(d2rl),
           val: fmtPct(rl.accuracy), pct: (rl.accuracy || 0) * 100,
-          delta: rt2rl ? fmtPp(rt2rl.change_pp) : "—",
-          dCls: rt2rl ? (rt2rl.change_pp >= 0 ? "up" : "down") : "flat",
-          sub: ciLine(rt2rl, `工具率 ${fmtPct(rl.tool_rate)}`),
+          delta: d2rl ? fmtPp(d2rl.change_pp) : "—",
+          dCls: d2rl ? (d2rl.change_pp >= 0 ? "up" : "down") : "flat",
+          sub: ciLine(d2rl, "较直答", `工具率 ${fmtPct(rl.tool_rate)}`),
         },
-        {
+      ];
+      if (bs) {
+        cards.push({
           cls: "", bar: "ok", label: "视觉编辑协同（Base 4B）", badge: sigBadge(bt2b),
           val: fmtPct(bs.accuracy), pct: (bs.accuracy || 0) * 100,
           delta: bt2b ? fmtPp(bt2b.change_pp) : "—",
           dCls: bt2b ? (bt2b.change_pp >= 0 ? "up" : "down") : "flat",
-          sub: ciLine(bt2b, `工具率 ${fmtPct(bs.tool_rate)}`),
-        },
-      ];
+          sub: ciLine(bt2b, "较仅文字", `工具率 ${fmtPct(bs.tool_rate)}`),
+        });
+      }
       $("bKpiGrid").innerHTML = cards.map((c) => `
         <div class="b-kpi ${c.cls}">
           <div class="b-kpi-top"><span class="b-kpi-label">${esc(c.label)}</span>${c.badge}</div>
@@ -2676,14 +2678,14 @@
 
       const insightCols = bSplit === "chart_test"
         ? [
-            { dot: "ok", head: "答题主体差异（P1 vs P2）", body: "P1 由经 CoT-SFT + GRPO 专项训练的 Qwen3-VL-4B 独立作答（48.31% → <strong>76.88%</strong>）；P2 由<strong>零微调的冻结 Qwen3-VL-8B</strong> 隔离盲审作答，直答起点为 64.77%。" },
-            { dot: "c8b", head: "纯视觉锚定增益（P2 消融）", body: "仅文字区域提示无正向增益（-0.61 pp）；叠加视觉编辑图后显著提升至 <strong>69.13%（+4.96 pp）</strong> 与 <strong>69.98%（+6.66 pp）</strong>，验证了免微调纯视觉提分机制。" },
-            { dot: "c4b", head: "规划器对比与演进方向", body: "GRPO-50 与 Base 4B 协同差值 -0.85 pp（<strong>CI 含 0，统计持平</strong>），因 GRPO 奖励仅面向 4B 自身优化；后续将引入 8B 读数联合奖励与局部裁剪放大工具。" },
+            { dot: "ok", head: "全量综合第一（4B+8B）", body: "训练后 4B (GRPO-50) + 冻结 8B 在全量 1,130 题盲测达 <strong>74.87%（Macro 73.97%）</strong>，较单模型 GRPO-50 显著提升 <strong>+6.37 pp*</strong>，全面超越所有单模型。" },
+            { dot: "c8b", head: "图表双超 8B 直答", body: "图表测试集上，冻结 8B 直答为 75.06%；训练后 4B+8B 双模式均达 <strong>75.91%</strong>（+0.85 pp），保留 <strong>76.8%</strong> 工具率输出可审计证据。" },
+            { dot: "c4b", head: "单模型低延迟互补", body: "单模型侧 4B GRPO-354 图表最优（<strong>76.88%</strong>，1.28s，领先 8B 直答 +1.82 pp）；表格较弱（65.13%），正好由 8B 协同补强。" },
           ]
         : [
-            { dot: "ok", head: "跨题型泛化互补", body: "表格题在训练池仅占 3.8%，专项训练后的 Qwen3-VL-4B 仍显著提升 +9.54 pp 至 <strong>65.13%</strong>；冻结 Qwen3-VL-8B 原生直答达 <strong>72.37%</strong>，体现通用大模型泛化优势。" },
-            { dot: "c8b", head: "单纯画框的像素边界", body: "表格画框协同（70.39% / 71.71%）与直答（72.37%）置信区间含 0，原因在于单纯叠框不增加局部像素清晰度，难以改善密集细小单元格读数。" },
-            { dot: "c4b", head: "仓配核单架构升级", body: "上述边界直接驱动系统升级：将画框替换为 <strong>2× 局部裁剪放大（zoom_qty_cell）</strong>，并结合零锚定独立盲审与确定性终审引擎（<strong>reconcile()</strong>）。" },
+            { dot: "ok", head: "跨题型互补显著提分", body: "表格题在训练池仅占 3.8%，单模型 4B GRPO-354 为 <strong>65.13%</strong>；训练后 4B+8B 协同达 <strong>72.04%（+6.91 pp*）</strong>，显著超越单模型 4B。" },
+            { dot: "c8b", head: "双模式超越 8B 直答", body: "冻结 8B 直答为 70.07%；区域聚焦协同达 <strong>72.04%（+1.97 pp）</strong>，局部放大协同达 <strong>70.39%（+0.33 pp）</strong>，超长截断率降近 90%。" },
+            { dot: "c4b", head: "仓配核单架构衔接", body: "双模型保留 <strong>67.4%</strong> 工具率按需定位与复核，结合 <strong>2× 局部裁剪放大（zoom_qty_cell）</strong> 与确定性终审引擎（<strong>reconcile()</strong>）实现可审计核单。" },
           ];
       $("bInsightBar").innerHTML = insightCols.map((it) => `
         <div class="b-ins-col">

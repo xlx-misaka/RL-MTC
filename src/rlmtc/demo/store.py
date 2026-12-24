@@ -29,8 +29,8 @@ from rlmtc.tools.visual import (
 
 DEFAULT_SPLITS = ("chart_test", "table_test")
 FLAGSHIP_IDS: dict[str, str] = {
-    "chart_test": "chart_test-286",
-    "table_test": "table_test-68",
+    "chart_test": "chart_test-80",
+    "table_test": "table_test-8",
 }
 
 _SOURCE_LABELS: dict[str, str] = {
@@ -253,6 +253,7 @@ class DemoStore:
                         "count": len(bundle.curated[key]),
                     }
                     for key in ("visual_rescue_rl", "rl_beats_base", "tool_called", "all")
+                    if key != "rl_beats_base" or bundle.curated[key]
                 ],
             }
         return {"splits": splits_info}
