@@ -276,11 +276,16 @@ class ModalAppHelpers(TestCase):
                 if task == "collab":
                     self.assertIn("--reader", cmd)
                     self.assertIn("models/Qwen3-VL-4B-Instruct", cmd)
+                    self.assertIn("--edit-mode", cmd)
+                    self.assertEqual(args["max_new_tokens"], 1024)
+                    self.assertEqual(args["edit_mode"], "zoom")
                     self.assertNotIn("--direct", cmd)
                     self.assertIn("outputs/collab/chart_val", cmd)
                 else:
                     self.assertIn("--direct", cmd)
                     self.assertIn("models/Qwen3-VL-8B-Instruct", cmd)
+                    self.assertEqual(args["max_new_tokens"], 512)
+                    self.assertNotIn("--edit-mode", cmd)
                     self.assertNotIn("--reader", cmd)
                     self.assertIn("outputs/eval/chart_val.jsonl", cmd)
             with self.assertRaisesRegex(ValueError, "batch boundary"):
@@ -295,8 +300,14 @@ class ModalAppHelpers(TestCase):
             self.assertEqual(args["batch_size"], 4)
             self.mod.main(task="validate", run_dir="outputs/run/grpo", limit=0)
             self.assertEqual(runtime.return_value.spawn.call_args.kwargs["limit"], 0)
-            self.mod.main(task="collab", model="4b", reader="8b", text_ablation=True)
-            self.assertTrue(runtime.return_value.spawn.call_args.kwargs["text_ablation"])
+            self.mod.main(
+                task="collab", model="4b", reader="8b", text_ablation=True, edit_mode="overlay"
+            )
+            args = runtime.return_value.spawn.call_args.kwargs
+            self.assertTrue(args["text_ablation"])
+            self.assertEqual(args["edit_mode"], "overlay")
+            with self.assertRaisesRegex(ValueError, "edit-mode"):
+                self.mod.main(task="collab", model="4b", reader="8b", edit_mode="invalid")
 
     def test_command_builders(self):
         train_cmd = self.mod.build_train_cmd("full", "4b", memory=40)
@@ -339,18 +350,24 @@ class ModalAppHelpers(TestCase):
             split="chart_test",
             batch_size=4,
             image_tokens=768,
+            max_new_tokens=1024,
             resume=True,
             text_ablation=True,
+            edit_mode="zoom",
         )
         self.assertEqual(collab_cmd[:3], ["python", "-m", "rlmtc.eval.collab"])
         self.assertIn("models/Qwen3-VL-4B-Instruct", collab_cmd)
         self.assertIn("models/Qwen3-VL-8B-Instruct", collab_cmd)
         self.assertIn("--batch-size", collab_cmd)
+        self.assertIn("--edit-mode", collab_cmd)
+        self.assertIn("zoom", collab_cmd)
         self.assertIn("--text-ablation", collab_cmd)
         self.assertIn("--resume", collab_cmd)
         single_cmd = self.mod.build_eval_cmd(
             out="outputs/eval/single.jsonl",
             model="4b",
             text_ablation=True,
+            edit_mode="zoom",
         )
         self.assertNotIn("--text-ablation", single_cmd)
+        self.assertNotIn("--edit-mode", single_cmd)

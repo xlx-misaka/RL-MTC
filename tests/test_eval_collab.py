@@ -31,10 +31,12 @@ class Collaboration(TestCase):
                         else "<answer>PRIVATE</answer>"
                     ]
                 self.assertNotIn("PRIVATE", text)
+                self.assertIn("do not add %", text)
                 if len(images[0]) == 2:
                     self.assertIn("March", text)
                     self.assertIn("cross-check", text)
-                    self.assertNotEqual(images[0][0].tobytes(), images[0][1].tobytes())
+                    self.assertIn("zoomed visual evidence crop", text)
+                    self.assertNotEqual(images[0][0].size, images[0][1].size)
                     return ["<answer>SECRET</answer>"]
                 self.assertNotIn("March", text)
                 return ["<answer>other</answer>"]
@@ -67,18 +69,23 @@ class Collaboration(TestCase):
                 reader="8B",
                 adapter="rl",
                 image_tokens=768,
-                max_new_tokens=512,
+                max_new_tokens=1024,
                 batch_size=1,
             )
             evaluate(args, loader)
-            self.assertEqual(calls, [("4B", None), ("4B", "rl"), ("8B", None)])
-            direct, base, rl = [
+            self.assertEqual(calls, [("4B", "rl"), ("8B", None)])
+            self.assertFalse((out / "base.jsonl").exists())
+            direct, rl = [
                 json.loads((out / f"{key}.jsonl").read_text())
-                for key in ("direct", "base", "rl")
+                for key in ("direct", "rl")
             ]
-            self.assertEqual(direct["final"], base["final"])
+            self.assertEqual(direct["correct"], 0)
             self.assertEqual(rl["correct"], 1)
             self.assertEqual(rl["tool"]["ids"], ["R1"])
+            summary = json.loads((out / "summary.json").read_text())
+            self.assertIn("direct_to_rl", summary)
+            self.assertNotIn("base", summary)
+            self.assertNotIn("base_to_rl", summary)
 
             args.resume = True
             calls.clear()
@@ -92,6 +99,55 @@ class Collaboration(TestCase):
             args.reader = "different"
             with self.assertRaisesRegex(ValueError, "mismatch"):
                 evaluate(args, loader)
+
+    def test_collab_without_adapter_runs_base_only(self):
+        calls = []
+
+        def loader(model, adapter, tokens, length):
+            calls.append((model, adapter))
+
+            def generate(messages, images):
+                if model == "4B":
+                    return ['{"tool":"box","ids":["R1"]}']
+                return ["<answer>hit</answer>" if len(images[0]) == 2 else "<answer>miss</answer>"]
+
+            return generate
+
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            Image.new("RGB", (12, 12), "white").save(data / "i.png")
+            row = {
+                "id": "one",
+                "images": ["i.png"],
+                "source": "test",
+                "solution": "hit",
+                "messages": [{"content": "<image>Value?"}],
+                "metadata": {
+                    "type": "table",
+                    "columns_bbox": {},
+                    "row_starters": {"Row": {"x1": 1, "y1": 1, "x2": 10, "y2": 10}},
+                },
+            }
+            (data / "chart_val.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+            out = data / "results"
+            args = Namespace(
+                data=data,
+                split="chart_val",
+                limit=0,
+                out=out,
+                planner="4B",
+                reader="8B",
+                adapter=None,
+                image_tokens=768,
+                max_new_tokens=1024,
+                batch_size=1,
+            )
+            evaluate(args, loader)
+            self.assertEqual(calls, [("4B", None), ("8B", None)])
+            summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+            self.assertIn("direct_to_base", summary)
+            self.assertNotIn("rl", summary)
+            self.assertEqual(summary["base"]["accuracy"], 1.0)
 
     def test_batched_collab_and_resume(self):
         calls = []
@@ -147,14 +203,15 @@ class Collaboration(TestCase):
                 reader="8B",
                 adapter="rl",
                 image_tokens=768,
-                max_new_tokens=512,
+                max_new_tokens=1024,
                 batch_size=2,
             )
             evaluate(args, loader)
-            self.assertEqual(calls, [("4B", None, 2), ("4B", "rl", 2), ("8B", None, 2)])
+            self.assertEqual(calls, [("4B", "rl", 2), ("8B", None, 2)])
+            self.assertFalse((out / "base.jsonl").exists())
             summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
             self.assertEqual(summary["direct"]["accuracy"], 0.0)
-            self.assertEqual(summary["base"]["accuracy"], 0.0)
+            self.assertNotIn("base", summary)
             self.assertAlmostEqual(summary["rl"]["accuracy"], 2 / 3)
             self.assertAlmostEqual(summary["rl"]["tool_rate"], 2 / 3)
 
@@ -186,6 +243,7 @@ class Collaboration(TestCase):
                         else:
                             outputs.append("<answer>skip</answer>")
                     else:
+                        self.assertIn("do not add %", text)
                         if len(imgs) == 2:
                             outputs.append("<answer>hit</answer>")
                         elif "Focus hint:" in text:
@@ -229,7 +287,7 @@ class Collaboration(TestCase):
                 reader="8B",
                 adapter="rl",
                 image_tokens=768,
-                max_new_tokens=512,
+                max_new_tokens=1024,
                 batch_size=2,
                 text_ablation=True,
             )
@@ -237,6 +295,8 @@ class Collaboration(TestCase):
             summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
             self.assertIn("direct_to_rl_text", summary)
             self.assertIn("rl_text_to_rl", summary)
+            self.assertNotIn("base_text", summary)
+            self.assertFalse((out / "base_text.jsonl").exists())
             rl_text_rows = [
                 json.loads(line)
                 for line in (out / "rl_text.jsonl").read_text(encoding="utf-8").splitlines()
@@ -246,14 +306,6 @@ class Collaboration(TestCase):
                 ["<answer>hint</answer>", "<answer>miss</answer>", "<answer>hint</answer>"],
             )
             self.assertEqual([bool(r["tool"]) for r in rl_text_rows], [True, False, True])
-            base_text_rows = [
-                json.loads(line)
-                for line in (out / "base_text.jsonl").read_text(encoding="utf-8").splitlines()
-            ]
-            self.assertEqual(
-                [r["final"] for r in base_text_rows],
-                ["<answer>miss</answer>", "<answer>miss</answer>", "<answer>miss</answer>"],
-            )
 
             rl_text_lines = (out / "rl_text.jsonl").read_text(encoding="utf-8").splitlines()
             (out / "rl_text.jsonl").write_text(rl_text_lines[0] + "\n", encoding="utf-8")

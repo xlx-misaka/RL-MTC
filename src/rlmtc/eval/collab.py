@@ -1,4 +1,4 @@
-"""Paired 8B direct / 4B base + 8B / 4B LoRA + 8B evaluation on one GPU."""
+"""Paired 8B direct / 4B LoRA + 8B collaborative evaluation on one GPU."""
 
 from __future__ import annotations
 
@@ -14,8 +14,10 @@ from typing import Any
 from PIL import Image
 
 from rlmtc.config import (
+    COLLAB_EDIT_MODES,
+    DEFAULT_COLLAB_EDIT_MODE,
+    DEFAULT_COLLAB_MAX_NEW_TOKENS,
     DEFAULT_EVAL_BATCH_SIZE,
-    DEFAULT_MAX_NEW_TOKENS,
     PLANNER,
     READER,
 )
@@ -23,7 +25,15 @@ from rlmtc.eval.compare import compare
 from rlmtc.eval.inference import build_user_message, load_generator
 from rlmtc.eval.single import summarize_results
 from rlmtc.eval.state import completed, prepare
-from rlmtc.tools.visual import apply_edit, parse, prompt, reader_prompt, regions, reward
+from rlmtc.tools.visual import (
+    apply_crop_zoom,
+    apply_edit,
+    parse,
+    prompt,
+    reader_prompt,
+    regions,
+    reward,
+)
 
 
 def predict(generate: Any, text: str, images: list[Image.Image]) -> str:
@@ -90,15 +100,24 @@ def read_row(
     generate: Any,
     plan: tuple[str, dict[str, Any] | None, float] | None = None,
     direct: dict[str, Any] | None = None,
+    *,
+    edit_mode: str = DEFAULT_COLLAB_EDIT_MODE,
 ) -> dict[str, Any]:
+    if edit_mode not in COLLAB_EDIT_MODES:
+        raise ValueError(f"Unsupported edit_mode: {edit_mode}")
     if plan is not None:
         first, call, elapsed = plan
     else:
         first, call, elapsed = None, None, 0.0
     start = time.perf_counter()
     if call:
-        with apply_edit(image, regions(row), call) as edited:
-            final = predict(generate, reader_prompt(row, call), [image, edited])
+        edit_fn = apply_crop_zoom if edit_mode == "zoom" else apply_edit
+        with edit_fn(image, regions(row), call) as edited:
+            final = predict(
+                generate,
+                reader_prompt(row, call, edit_mode=edit_mode),
+                [image, edited],
+            )
     elif direct is not None:
         return {**direct, "first": first, "seconds": elapsed + direct["seconds"]}
     else:
@@ -147,6 +166,7 @@ def _run_group_chunk(
     dest: Any,
     *,
     include_edit: bool,
+    edit_mode: str = DEFAULT_COLLAB_EDIT_MODE,
 ) -> None:
     result_key = key if include_edit else f"{key}_text"
     missing = [pos for pos, idx in enumerate(chunk_indices) if idx >= len(results[result_key])]
@@ -154,6 +174,7 @@ def _run_group_chunk(
         return
     pending: dict[int, dict[str, Any]] = {}
     items: list[tuple[int, dict[str, Any], dict[str, Any], Image.Image | None]] = []
+    edit_fn = apply_crop_zoom if edit_mode == "zoom" else apply_edit
     with ExitStack() as edit_stack:
         for pos in missing:
             idx = chunk_indices[pos]
@@ -162,7 +183,7 @@ def _run_group_chunk(
             call = plan["tool"]
             if call:
                 edited = (
-                    edit_stack.enter_context(apply_edit(images[pos], regions(row), call))
+                    edit_stack.enter_context(edit_fn(images[pos], regions(row), call))
                     if include_edit
                     else None
                 )
@@ -179,7 +200,12 @@ def _run_group_chunk(
             messages = [
                 [
                     build_user_message(
-                        reader_prompt(row, plan["tool"], include_edit=include_edit),
+                        reader_prompt(
+                            row,
+                            plan["tool"],
+                            include_edit=include_edit,
+                            edit_mode=edit_mode,
+                        ),
                         2 if include_edit else 1,
                     )
                 ]
@@ -209,6 +235,9 @@ def evaluate(args: Any, loader=load_generator) -> None:
     batch_size = getattr(args, "batch_size", DEFAULT_EVAL_BATCH_SIZE)
     if batch_size < 1:
         raise ValueError("--batch-size must be >= 1")
+    edit_mode = getattr(args, "edit_mode", DEFAULT_COLLAB_EDIT_MODE)
+    if edit_mode not in COLLAB_EDIT_MODES:
+        raise ValueError(f"--edit-mode must be one of {COLLAB_EDIT_MODES}")
 
     def _load(model: str, adapter: str | None):
         if batch_size > 1:
@@ -217,9 +246,9 @@ def evaluate(args: Any, loader=load_generator) -> None:
 
     rows = prepare(args, args.out / "config.json")
     text_ablation = bool(getattr(args, "text_ablation", False))
-    groups: dict[str, str | None] = {"base": None}
-    if args.adapter:
-        groups["rl"] = args.adapter
+    groups: dict[str, str | None] = (
+        {"rl": args.adapter} if args.adapter else {"base": None}
+    )
     result_keys = ["direct", *groups] + (
         [f"{key}_text" for key in groups] if text_ablation else []
     )
@@ -271,12 +300,13 @@ def evaluate(args: Any, loader=load_generator) -> None:
                         if len(results[key]) < len(rows):
                             _run_group_chunk(
                                 reader, key, rows, plans[key], chunk_indices, images,
-                                results, files[key], include_edit=True,
+                                results, files[key], include_edit=True, edit_mode=edit_mode,
                             )
                         if text_ablation and len(results[f"{key}_text"]) < len(rows):
                             _run_group_chunk(
                                 reader, key, rows, plans[key], chunk_indices, images,
                                 results, files[f"{key}_text"], include_edit=False,
+                                edit_mode=edit_mode,
                             )
                 done = chunk_indices[-1] + 1
                 if done // 25 > chunk_start // 25 or done == len(rows):
@@ -291,7 +321,7 @@ def evaluate(args: Any, loader=load_generator) -> None:
         for key in groups:
             pairs.extend([("direct", f"{key}_text"), (f"{key}_text", key)])
     for before, after in pairs:
-        if after in results:
+        if before in results and after in results:
             print(f"[PAIR ] {before} -> {after}")
             summary[f"{before}_to_{after}"] = compare(
                 args.out / f"{before}.jsonl",
@@ -312,8 +342,14 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=0, help="0 evaluates the full split")
     parser.add_argument("--out", type=Path, required=True, help="Output directory")
     parser.add_argument("--image-tokens", type=int, default=os.getenv("IMAGE_MAX_TOKEN_NUM"))
-    parser.add_argument("--max-new-tokens", type=int, default=DEFAULT_MAX_NEW_TOKENS)
+    parser.add_argument("--max-new-tokens", type=int, default=DEFAULT_COLLAB_MAX_NEW_TOKENS)
     parser.add_argument("--batch-size", type=int, default=DEFAULT_EVAL_BATCH_SIZE)
+    parser.add_argument(
+        "--edit-mode",
+        choices=COLLAB_EDIT_MODES,
+        default=DEFAULT_COLLAB_EDIT_MODE,
+        help="Image 2 construction: zoom (crop+2x upscale with context) or overlay",
+    )
     parser.add_argument(
         "--text-ablation",
         action="store_true",

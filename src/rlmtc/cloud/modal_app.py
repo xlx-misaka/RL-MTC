@@ -17,6 +17,9 @@ from pathlib import Path
 import modal
 
 from rlmtc.config import (
+    COLLAB_EDIT_MODES,
+    DEFAULT_COLLAB_EDIT_MODE,
+    DEFAULT_COLLAB_MAX_NEW_TOKENS,
     DEFAULT_EVAL_BATCH_SIZE,
     DEFAULT_MAX_NEW_TOKENS,
     DEFAULT_VALIDATE_LIMIT,
@@ -114,8 +117,11 @@ def build_eval_cmd(
     resume: bool = False,
     reader: str = "",
     text_ablation: bool = False,
+    edit_mode: str = DEFAULT_COLLAB_EDIT_MODE,
 ) -> list[str]:
     if reader:
+        if edit_mode not in COLLAB_EDIT_MODES:
+            raise ValueError(f"Unsupported edit_mode: {edit_mode}")
         cmd = [
             "python",
             "-m",
@@ -149,6 +155,8 @@ def build_eval_cmd(
         cmd.extend(["--adapter", adapter])
     if image_tokens > 0:
         cmd.extend(["--image-tokens", str(image_tokens)])
+    if reader:
+        cmd.extend(["--edit-mode", edit_mode])
     if reader and text_ablation:
         cmd.append("--text-ablation")
     if resume:
@@ -407,6 +415,7 @@ def eval_job(
     max_new_tokens: int = DEFAULT_MAX_NEW_TOKENS,
     resume: bool = False,
     text_ablation: bool = False,
+    edit_mode: str = DEFAULT_COLLAB_EDIT_MODE,
     out: str = "outputs/eval/result.jsonl",
 ) -> None:
     _link_volume()
@@ -451,6 +460,7 @@ def eval_job(
         max_new_tokens=max_new_tokens,
         resume=resume,
         text_ablation=text_ablation,
+        edit_mode=edit_mode,
     )
     _run_checked(cmd, env=env, commit_interval=120)
 
@@ -507,9 +517,10 @@ def main(
     prefix: int = 0,
     direct: bool = False,
     batch_size: int = DEFAULT_EVAL_BATCH_SIZE,
-    max_new_tokens: int = DEFAULT_MAX_NEW_TOKENS,
+    max_new_tokens: int = 0,
     resume: bool = False,
     text_ablation: bool = False,
+    edit_mode: str = DEFAULT_COLLAB_EDIT_MODE,
     out: str = "",
     swanlab_mode: str = "auto",
     swanlab_secret: str = "",
@@ -537,7 +548,7 @@ def main(
             model=model,
             image_tokens=image_tokens or 768,
             batch_size=batch_size if batch_size != DEFAULT_EVAL_BATCH_SIZE else 128,
-            max_tokens=256 if max_new_tokens == DEFAULT_MAX_NEW_TOKENS else max_new_tokens,
+            max_tokens=max_new_tokens or 256,
         )
     elif task == "train":
         if resume_from and init_from_sft:
@@ -591,14 +602,15 @@ def main(
         if not run_dir:
             raise ValueError("Pass --run-dir pointing to the GRPO directory")
         resolved_limit = DEFAULT_VALIDATE_LIMIT if limit < 0 else limit
-        if resolved_limit < 0 or interval < 0 or batch_size < 1 or max_new_tokens < 1:
+        resolved_max_tokens = max_new_tokens or DEFAULT_MAX_NEW_TOKENS
+        if resolved_limit < 0 or interval < 0 or batch_size < 1 or resolved_max_tokens < 1:
             raise ValueError("Invalid validation parameters")
         validate_batch_boundary(prefix, resolved_limit, batch_size)
         _spawn_and_wait(
             f"{task} {split}",
             _with_runtime(eval_job, gpu=gpu, hf_secret=hf_secret),
             prefix=prefix,
-            max_new_tokens=max_new_tokens,
+            max_new_tokens=resolved_max_tokens,
             validation_run=run_dir,
             split=split,
             model=model,
@@ -610,8 +622,13 @@ def main(
         collab = task == "collab"
         if collab and not reader.strip():
             raise ValueError("Collaborative evaluation requires a reader")
+        if collab and edit_mode not in COLLAB_EDIT_MODES:
+            raise ValueError(f"--edit-mode must be one of {COLLAB_EDIT_MODES}")
         resolved_limit = 0 if limit < 0 else limit
-        if resolved_limit < 0 or batch_size < 1 or max_new_tokens < 1:
+        resolved_max_tokens = max_new_tokens or (
+            DEFAULT_COLLAB_MAX_NEW_TOKENS if collab else DEFAULT_MAX_NEW_TOKENS
+        )
+        if resolved_limit < 0 or batch_size < 1 or resolved_max_tokens < 1:
             raise ValueError("Invalid evaluation parameters")
         output = f"outputs/collab/{split}" if collab else f"outputs/eval/{split}.jsonl"
         _spawn_and_wait(
@@ -625,9 +642,10 @@ def main(
             direct=direct and not collab,
             batch_size=batch_size,
             image_tokens=image_tokens,
-            max_new_tokens=max_new_tokens,
+            max_new_tokens=resolved_max_tokens,
             resume=resume,
             text_ablation=text_ablation and collab,
+            edit_mode=edit_mode if collab else DEFAULT_COLLAB_EDIT_MODE,
             out=out or output,
         )
     else:

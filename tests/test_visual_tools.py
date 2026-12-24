@@ -20,11 +20,13 @@ from rlmtc.data.demos import format_answer
 from rlmtc.eval.compare import compare
 from rlmtc.eval.inference import resolve_base_and_sft
 from rlmtc.tools.visual import (
+    apply_crop_zoom,
     apply_edit,
     classify_action,
     is_tool_attempt,
     parse,
     prompt,
+    reader_prompt,
     regions,
     reward,
 )
@@ -635,3 +637,61 @@ class VisualTools(TestCase):
                     run_pipeline("smoke", "48", model, root / "reuse", root, init_from_sft=sft_ckpt)
                     self.assertEqual(grpo_calls[-1], ("grpo", target))
                     self.assertFalse((root / "reuse/sft/merged").exists())
+
+    def test_apply_crop_zoom_and_reader_prompt(self):
+        # Tall table: R1 header + R10 should be cropped (much shorter than 400px) and upscaled.
+        table_img = Image.new("RGB", (600, 400), "white")
+        table_boxes = {
+            f"R{i}": [f"Row {i}", [10, (i - 1) * 35, 590, i * 35 - 5]]
+            for i in range(1, 12)
+        }
+        table_boxes["C1"] = ["Header", [10, 0, 120, 390]]
+        table_boxes["C2"] = ["Metric", [350, 0, 500, 390]]
+        with apply_crop_zoom(table_img, table_boxes, {"tool": "box", "ids": ["R10"]}) as zoomed:
+            self.assertEqual(zoomed.width, 1200)
+            self.assertLess(zoomed.height, 400)
+        with apply_crop_zoom(
+            table_img, table_boxes, {"tool": "highlight", "ids": ["R10", "C2"]}
+        ) as rc_zoom:
+            self.assertLess(rc_zoom.width, 1200)
+            self.assertLess(rc_zoom.height, 400)
+
+        # Vertical bar chart: preserves Y-axis margin on the left + selected X bar.
+        vbar_img = Image.new("RGB", (800, 500), "white")
+        vbar_boxes = {
+            f"X{i}": [str(2010 + i), [100 + i * 50, 40, 140 + i * 50, 460]]
+            for i in range(12)
+        }
+        with apply_crop_zoom(vbar_img, vbar_boxes, {"tool": "box", "ids": ["X8"]}) as vx:
+            self.assertGreater(vx.width, 200)
+            self.assertLess(vx.width, 1000)
+
+        # Horizontal bar chart: preserves top/bottom axis strips + selected Y bar.
+        hbar_img = Image.new("RGB", (800, 600), "white")
+        hbar_boxes = {
+            f"Y{i}": [f"Item {i}", [20, 60 + i * 40, 760, 92 + i * 40]]
+            for i in range(12)
+        }
+        with apply_crop_zoom(hbar_img, hbar_boxes, {"tool": "highlight", "ids": ["Y6"]}) as hy:
+            self.assertGreater(hy.height, 200)
+            self.assertLess(hy.height, 900)
+
+        # Symmetric format constraint across direct, text-only, overlay, and zoom prompts.
+        row = {
+            "id": "r1",
+            "messages": [{"role": "user", "content": "<image>Share?"}],
+            "metadata": {
+                "type": "table",
+                "row_starters": [["Row1", {"x1": 1, "y1": 1, "x2": 100, "y2": 20}]],
+                "columns_bbox": [],
+            },
+        }
+        call = {"tool": "box", "ids": ["R1"]}
+        direct_p = reader_prompt(row, None)
+        text_p = reader_prompt(row, call, include_edit=False)
+        overlay_p = reader_prompt(row, call, include_edit=True, edit_mode="overlay")
+        zoom_p = reader_prompt(row, call, include_edit=True, edit_mode="zoom")
+        for text in (direct_p, text_p, overlay_p, zoom_p):
+            self.assertIn("do not add % or extra units", text)
+        self.assertIn("zoomed visual evidence crop", zoom_p)
+        self.assertIn('applying "box"', overlay_p)

@@ -102,9 +102,13 @@ PYTHONPATH=src uv run --locked --extra gpu python -m rlmtc.eval.single \
 PYTHONPATH=src uv run --locked --extra gpu python -m rlmtc.eval.compare \
   outputs/eval/sft.jsonl outputs/eval/grpo.jsonl
 
-# 8B 协同评测（--text-ablation 可分离标签提示与编辑图收益）
+# 8B 协同评测（传入 --adapter 时仅对比 8B direct vs 训练后 4B+8B，省略未训练 base 4B+8B；
+# 默认 --edit-mode zoom 裁剪放大并保留表头/坐标轴，--max-new-tokens 1024，统一格式约束；
+# --text-ablation 可分离标签提示与编辑图收益）
 PYTHONPATH=src uv run --locked --extra gpu python -m rlmtc.eval.collab \
-  --adapter outputs/pilot/<run>/grpo/checkpoint-50 --split chart_test --out outputs/collab/chart_test
+  --adapter outputs/full/full-cot-v2.1/grpo/checkpoint-50 \
+  --split chart_test --edit-mode zoom --max-new-tokens 1024 \
+  --text-ablation --out outputs/collab_v2/chart_test
 ```
 
 ## 5. 监控与排障

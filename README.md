@@ -62,7 +62,8 @@ PYTHONPATH=src uv run --locked --extra modal modal run --detach -m rlmtc.cloud.m
 | `--batch-size`（评测/验证/协同） | `4` | 本地与 Modal 一致 |
 | `--limit`（`eval` / `collab`） | `0` | 全量评测（`0` 始终表示全量） |
 | `--limit`（`validate`） | `128` | 初筛 128 题，传 `--limit 0` 跑全量 813 题 |
-| `--max-new-tokens` | `512` | 所有评测入口统一 |
+| `--max-new-tokens` | `512`（`collab` 为 `1024`） | 协同 8B 读数默认 1024 防长表截断 |
+| `--edit-mode`（`collab`） | `zoom` | `zoom`（裁剪放大并保留表头/坐标轴）或 `overlay` |
 | `--image-tokens`（缺省兜底） | `768` | 优先读适配器 `profile.json`，否则回退 768 |
 | `--engine`（GRPO） | `vllm` | 可选 `vllm` 或 `transformers`，写入统一的 `engine` 字段 |
 
