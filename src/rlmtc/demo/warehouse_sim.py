@@ -38,10 +38,12 @@ _FONT_BOLD_CANDIDATES = (
     "/usr/share/fonts/truetype/arphic-gbsn00lp/gbsn00lp.ttf",
 )
 
-SLIP_W = 840
-SLIP_H = 590
-COL_X = [28, 72, 206, 424, 496, 558, 668, 812]
-COL_HEADERS = ["#", "商品编码 SKU", "品名与规格", "库位", "单位", "数量", "备注"]
+SLIP_W = 1200
+SLIP_H = 840
+COL_X = [68, 118, 266, 526, 636, 712, 774, 902, 1132]
+COL_HEADERS = ["序号", "物料编码 (SKU)", "品名及规格型号", "批次号", "库位", "单位", "数量", "储运备注"]
+_MIN_TABLE_ROWS = 7
+_REMARKS_DEFAULT = ("整箱直发", "标准托盘", "拆零复核", "先入先出", "防潮轻放", "常规堆码", "—")
 
 
 def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -61,100 +63,315 @@ def _png_bytes(image: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def _make_paper_canvas(seed_text: str) -> Image.Image:
-    """Create a warm scanned-paper sheet with subtle deterministic fiber grain."""
+def _det_hash(seed_text: str) -> bytes:
+    return hashlib.sha256(seed_text.encode("utf-8")).digest()
+
+
+def _make_paper_canvas(seed_text: str, *, is_out: bool) -> Image.Image:
+    """Create a scanned three-ply ERP paper sheet with vignette, fold crease & tractor pinholes."""
     seed = int.from_bytes(hashlib.blake2b(seed_text.encode("utf-8"), digest_size=4).digest(), "little")
     rng = np.random.default_rng(seed)
-    base = np.empty((SLIP_H, SLIP_W, 3), dtype=np.int16)
-    base[..., 0] = 250
-    base[..., 1] = 249
-    base[..., 2] = 246
-    grain = rng.integers(-3, 4, size=(SLIP_H, SLIP_W, 1), dtype=np.int16)
-    arr = np.clip(base + grain, 238, 255).astype(np.uint8)
-    return Image.fromarray(arr, mode="RGB")
+
+    # Warm scanned paper tone (outbound off-white, received pale cream receipt ply)
+    base_rgb = np.array([246, 244, 238], dtype=np.float32) if is_out else np.array([247, 243, 231], dtype=np.float32)
+
+    yy = np.linspace(-1.0, 1.0, SLIP_H, dtype=np.float32)[:, None]
+    xx = np.linspace(-1.0, 1.0, SLIP_W, dtype=np.float32)[None, :]
+    # Subtle scanner lamp falloff + slight top-to-bottom illumination gradient
+    vignette = -4.5 * (0.45 * xx * xx + 0.55 * yy * yy) - 2.0 * yy
+    grain = rng.normal(0.0, 2.0, size=(SLIP_H, SLIP_W, 1)).astype(np.float32)
+    # Very faint horizontal printer/scanner banding
+    band = rng.normal(0.0, 0.55, size=(SLIP_H, 1, 1)).astype(np.float32)
+
+    arr = base_rgb[None, None, :] + vignette[..., None] + grain + band
+
+    # Subtle horizontal fold crease across the middle of the sheet
+    crease_y = SLIP_H // 2
+    arr[crease_y - 2 : crease_y, :, :] += 2.6
+    arr[crease_y : crease_y + 2, :, :] -= 5.8
+    arr[crease_y + 2 : crease_y + 5, :, :] -= 2.0
+
+    # Faint side margins outside perforated tractor-feed tear lines
+    arr[:, :42, :] -= 4.0
+    arr[:, SLIP_W - 42 :, :] -= 4.0
+
+    canvas = Image.fromarray(np.clip(arr, 210, 255).astype(np.uint8), mode="RGB")
+    d = ImageDraw.Draw(canvas)
+
+    # Perforated vertical tear-strip lines
+    for px in (42, SLIP_W - 42):
+        for py in range(10, SLIP_H - 10, 12):
+            d.line((px, py, px, min(py + 6, SLIP_H - 10)), fill=(186, 182, 172), width=1)
+
+    # Classic continuous-form tractor-feed pinholes
+    for py in range(28, SLIP_H - 16, 48):
+        for cx in (21, SLIP_W - 21):
+            d.ellipse((cx - 7, py - 7, cx + 7, py + 7), fill=(214, 211, 204), outline=(176, 172, 162), width=1)
+            d.arc((cx - 7, py - 7, cx + 7, py + 7), start=200, end=350, fill=(148, 145, 138), width=1)
+
+    return canvas
 
 
 def _draw_barcode(draw: ImageDraw.ImageDraw, x: int, y: int, w: int, h: int, text: str) -> None:
-    """Draw a deterministic crisp Code-128 style barcode."""
-    digest = hashlib.sha256(text.encode("utf-8")).digest()
-    bits: list[int] = [1, 1, 0, 1, 0]
-    for b in digest[:16]:
+    """Draw a deterministic high-density Code-128 style barcode."""
+    digest = _det_hash(f"bc-{text}")
+    bits: list[int] = [1, 1, 0, 1, 0, 0]
+    for b in digest[:20]:
         for shift in range(8):
             bits.append((b >> shift) & 1)
-    bits.extend([1, 0, 1, 1, 1])
-    bar_w = max(1, w // len(bits))
-    cx = x
-    for idx, bit in enumerate(bits):
-        if bit == 1 and cx + bar_w <= x + w:
-            draw.rectangle((cx, y, cx + bar_w - (1 if bar_w > 2 else 0), y + h), fill=(17, 24, 39))
-        cx += bar_w + (0 if idx % 3 else 0)
+    bits.extend([1, 1, 0, 1, 1, 1])
+    total = len(bits)
+    unit = max(1.0, w / total)
+    cx = float(x)
+    for bit in bits:
+        nx = cx + unit
+        if bit == 1:
+            draw.rectangle((int(cx), y, max(int(cx), int(nx) - 1), y + h), fill=(20, 22, 26))
+        cx = nx
 
 
-def _draw_footer_stamp(base: Image.Image, cx: int, cy: int, org: str, label: str) -> None:
-    """Overlay a realistic tilted semi-transparent red circular warehouse stamp in footer."""
-    size = 112
+def _draw_mini_qr(draw: ImageDraw.ImageDraw, x: int, y: int, size: int, text: str) -> None:
+    """Draw a deterministic compact 2D matrix code inside the order box."""
+    n = 15
+    cell = size // n
+    digest = _det_hash(f"qr-{text}")
+    draw.rectangle((x, y, x + n * cell, y + n * cell), fill=(252, 251, 248))
+
+    def finder(fx: int, fy: int) -> None:
+        draw.rectangle((x + fx * cell, y + fy * cell, x + (fx + 5) * cell - 1, y + (fy + 5) * cell - 1), fill=(24, 26, 30))
+        draw.rectangle((x + (fx + 1) * cell, y + (fy + 1) * cell, x + (fx + 4) * cell - 1, y + (fy + 4) * cell - 1), fill=(252, 251, 248))
+        draw.rectangle((x + (fx + 2) * cell, y + (fy + 2) * cell, x + (fx + 3) * cell - 1, y + (fy + 3) * cell - 1), fill=(24, 26, 30))
+
+    finder(0, 0)
+    finder(n - 5, 0)
+    finder(0, n - 5)
+
+    for r in range(n):
+        for c in range(n):
+            in_tl = r < 6 and c < 6
+            in_tr = r < 6 and c >= n - 6
+            in_bl = r >= n - 6 and c < 6
+            if in_tl or in_tr or in_bl:
+                continue
+            byte = digest[(r * n + c) % len(digest)]
+            if ((byte >> ((r + c) & 7)) & 1) == 1:
+                draw.rectangle((x + c * cell, y + r * cell, x + (c + 1) * cell - 1, y + (r + 1) * cell - 1), fill=(30, 32, 36))
+
+
+def _draw_footer_stamp(base: Image.Image, cx: int, cy: int, org: str, label: str, seed_text: str) -> None:
+    """Overlay a distressed tilted red rubber warehouse seal in the footer."""
+    size = 118
     stamp = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(stamp)
     mid = size // 2
-    red = (196, 36, 44, 175)
+    red = (182, 34, 38, 205)
     d.ellipse((6, 6, size - 6, size - 6), outline=red, width=3)
     d.ellipse((12, 12, size - 12, size - 12), outline=red, width=1)
-    f_org = _load_font(10, bold=True)
+    f_org = _load_font(11, bold=True)
     f_lbl = _load_font(13, bold=True)
-    f_star = _load_font(18, bold=True)
+    f_star = _load_font(19, bold=True)
     d.text((mid, mid - 26), org, fill=red, font=f_org, anchor="mm")
-    d.text((mid, mid - 3), "★", fill=red, font=f_star, anchor="mm")
-    d.text((mid, mid + 20), label, fill=red, font=f_lbl, anchor="mm")
-    rotated = stamp.rotate(14, resample=Image.Resampling.BICUBIC)
+    d.text((mid, mid - 2), "★", fill=red, font=f_star, anchor="mm")
+    d.text((mid, mid + 22), label, fill=red, font=f_lbl, anchor="mm")
+
+    # Apply speckled ink-dropout noise mask for authentic ink-pad press texture
+    seed = int.from_bytes(_det_hash(f"stamp-{seed_text}")[:4], "little")
+    rng = np.random.default_rng(seed)
+    arr = np.array(stamp, dtype=np.float32)
+    ink_mod = rng.uniform(0.55, 1.0, size=(size, size))
+    specks = rng.random(size=(size, size)) < 0.14
+    ink_mod[specks] *= rng.uniform(0.05, 0.35, size=int(specks.sum()))
+    arr[..., 3] *= ink_mod
+    stamp = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGBA")
+
+    rotated = stamp.rotate(13, resample=Image.Resampling.BICUBIC)
     canvas = base.convert("RGBA")
     canvas.alpha_composite(rotated, (cx - mid, cy - mid))
     base.paste(canvas.convert("RGB"))
 
 
-def _draw_tape_seal(base: Image.Image, box: list[int], text: str = "封签 SEAL") -> None:
-    """Draw a realistic kraft/amber adhesive tape seal with clipped diagonal stripes & shadow."""
+def _draw_blue_check(base: Image.Image, cx: int, cy: int, seed_text: str) -> None:
+    """Draw a subtle realistic blue ballpoint-pen verification checkmark."""
+    seed = int.from_bytes(_det_hash(f"chk-{seed_text}")[:4], "little")
+    rng = np.random.default_rng(seed)
+    ox = int(rng.integers(-3, 4))
+    oy = int(rng.integers(-3, 4))
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    pen = (38, 72, 148, 175)
+    pts = [
+        (cx - 8 + ox, cy + 1 + oy),
+        (cx - 2 + ox, cy + 7 + oy),
+        (cx + 10 + ox, cy - 8 + oy),
+    ]
+    d.line(pts, fill=pen, width=2, joint="curve")
+    merged = Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+    base.paste(merged)
+
+
+def _draw_hand_signature(base: Image.Image, x: int, y: int, seed_text: str, *, blue: bool = False) -> None:
+    """Draw a natural handwritten-style Chinese cursive signature flourish on a line."""
+    seed = int.from_bytes(_det_hash(f"sig-{seed_text}")[:4], "little")
+    rng = np.random.default_rng(seed)
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    ink = (34, 64, 134, 190) if blue else (40, 44, 52, 180)
+
+    # Two to three varied pen strokes mimicking quick Chinese cursive initials
+    cx = float(x) + 4.0
+    n_groups = int(rng.integers(2, 4))
+    for _g in range(n_groups):
+        pts: list[tuple[float, float]] = []
+        gy = float(y) + float(rng.uniform(-2.0, 2.0))
+        gx = cx
+        n_pts = int(rng.integers(6, 10))
+        for i in range(n_pts):
+            step_x = float(rng.uniform(1.8, 7.6))
+            if i == 0:
+                dy = float(rng.uniform(-8.0, -2.0))
+            elif i % 2 == 1:
+                dy = float(rng.uniform(-11.0, 3.0))
+            else:
+                dy = float(rng.uniform(-1.0, 8.5))
+            # Occasional slight backtrack loop
+            if i == n_pts // 2 and rng.random() < 0.65:
+                step_x = -float(rng.uniform(1.5, 4.0))
+            gx += step_x
+            pts.append((gx, gy + dy))
+        d.line(pts, fill=ink, width=2, joint="curve")
+        cx = gx + float(rng.uniform(5.0, 12.0))
+
+    # Sweeping trailing underline stroke
+    d.line(
+        [(x + 2, y + 7 + float(rng.uniform(-1.5, 1.5))), (cx + float(rng.uniform(4, 14)), y + float(rng.uniform(1, 5)))],
+        fill=(ink[0], ink[1], ink[2], 145),
+        width=2,
+    )
+    merged = Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+    base.paste(merged)
+
+
+def _draw_tape_seal(base: Image.Image, box: list[int], text: str = "防拆封箱 · QC SEALED") -> None:
+    """Composite a realistically tilted translucent kraft-brown packing tape strip with torn edges."""
     x1, y1, x2, y2 = box
-    pad_x, pad_y = 6, 7
-    tx1, ty1, tx2, ty2 = x1 + pad_x, y1 + pad_y, x2 - pad_x, y2 - pad_y
-    tw, th = max(1, tx2 - tx1), max(1, ty2 - ty1)
+    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+    tw = (x2 - x1) + 46
+    th = max(36, (y2 - y1) - 10)
 
-    shadow = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    sd = ImageDraw.Draw(shadow)
-    sd.rounded_rectangle((tx1 + 2, ty1 + 3, tx2 + 2, ty2 + 3), radius=4, fill=(15, 23, 42, 48))
+    seed = int.from_bytes(_det_hash(f"tape-{x1}-{y1}-{x2}-{y2}")[:4], "little")
+    rng = np.random.default_rng(seed)
 
-    tape = Image.new("RGBA", (tw, th), (218, 166, 56, 248))
+    # Build kraft paper texture with longitudinal fiber lines
+    arr = np.empty((th, tw, 4), dtype=np.float32)
+    arr[..., 0] = 190.0
+    arr[..., 1] = 148.0
+    arr[..., 2] = 94.0
+    arr[..., 3] = 248.0
+    fiber = rng.normal(0.0, 5.5, size=(th, tw, 1)).astype(np.float32)
+    streaks = rng.normal(0.0, 4.0, size=(th, 1, 1)).astype(np.float32)
+    arr[..., :3] += fiber + streaks
+    # Subtle crinkle sheen band across tape
+    yy = np.linspace(-1.0, 1.0, th, dtype=np.float32)[:, None]
+    sheen = 11.0 * np.exp(-((yy + 0.18) ** 2) / 0.12)
+    arr[..., :3] += sheen[..., None]
+    tape = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGBA")
+
     td = ImageDraw.Draw(tape)
-    for sx in range(-th, tw + th, 14):
-        td.line((sx, th, sx + th, 0), fill=(192, 138, 32, 95), width=4)
-    td.rounded_rectangle((0, 0, tw - 1, th - 1), radius=3, outline=(168, 118, 22, 255), width=2)
-    f = _load_font(12, bold=True)
-    td.text((tw // 2, th // 2), text, fill=(255, 251, 235, 255), font=f, anchor="mm")
+    # Subtle top/bottom adhesive edges
+    td.line((0, 1, tw, 1), fill=(150, 110, 62, 200), width=1)
+    td.line((0, th - 2, tw, th - 2), fill=(150, 110, 62, 200), width=1)
+    # Faint repeating diagonal packing-tape text
+    f_tape = _load_font(10, bold=True)
+    td.text((tw // 2, th // 2 - 4), text, fill=(104, 68, 30, 130), font=f_tape, anchor="mm")
+    td.text((tw // 2 - 18, th // 2 + 10), "QC SEALED · DO NOT OPEN", fill=(104, 68, 30, 92), font=_load_font(8, bold=True), anchor="mm")
 
+    # Jagged torn left & right polygon mask
+    left_pts = [(int(rng.integers(0, 7)), y) for y in range(0, th, 4)] + [(0, th - 1)]
+    right_pts = [(tw - 1 - int(rng.integers(0, 7)), y) for y in range(th - 1, -1, -4)] + [(tw - 1, 0)]
+    poly = left_pts + [(tw - 1, th - 1)] + right_pts[1:]
     mask = Image.new("L", (tw, th), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, tw - 1, th - 1), radius=3, fill=255)
-    canvas = Image.alpha_composite(base.convert("RGBA"), shadow)
-    canvas.paste(tape, (tx1, ty1), mask)
+    ImageDraw.Draw(mask).polygon(poly, fill=255)
+    tape.putalpha(Image.fromarray((np.array(tape.getchannel("A"), dtype=np.float32) * (np.array(mask, dtype=np.float32) / 255.0)).astype(np.uint8), mode="L"))
+
+    # Soft drop shadow under tilted strip
+    shadow = Image.new("RGBA", (tw + 14, th + 14), (0, 0, 0, 0))
+    smask = Image.new("L", (tw + 14, th + 14), 0)
+    smask.paste(mask, (7, 9))
+    smask = smask.filter(ImageFilter.GaussianBlur(radius=2.6))
+    shadow.paste((24, 18, 12, 72), (0, 0), smask)
+
+    rot_tape = tape.rotate(-5.5, resample=Image.Resampling.BICUBIC, expand=True)
+    rot_shadow = shadow.rotate(-5.5, resample=Image.Resampling.BICUBIC, expand=True)
+
+    canvas = base.convert("RGBA")
+    canvas.alpha_composite(rot_shadow, (cx - rot_shadow.width // 2, cy - rot_shadow.height // 2))
+    canvas.alpha_composite(rot_tape, (cx - rot_tape.width // 2, cy - rot_tape.height // 2))
     base.paste(canvas.convert("RGB"))
 
 
 def _draw_ink_smudge(base: Image.Image, box: list[int]) -> None:
-    """Draw a realistic printer ink-fade / smudge over an unreadable cell."""
+    """Composite an organic multi-layered charcoal toner smear / water-ink blot."""
     x1, y1, x2, y2 = box
-    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(overlay)
-    d.rounded_rectangle(
-        (x1 + 10, y1 + 10, x2 - 10, y2 - 10),
-        radius=4,
-        fill=(214, 219, 226, 215),
-        outline=(165, 174, 186, 180),
-        width=1,
-    )
-    d.line((x1 + 14, y1 + 22, x2 - 14, y2 - 18), fill=(140, 149, 162, 150), width=5)
-    d.line((x1 + 18, y2 - 15, x2 - 18, y1 + 16), fill=(160, 168, 180, 120), width=4)
-    f = _load_font(11, bold=True)
-    d.text(((x1 + x2) // 2, (y1 + y2) // 2), "污损/难辨", fill=(71, 85, 105, 235), font=f, anchor="mm")
-    merged = Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
-    base.paste(merged)
+    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+    pad = 16
+    w, h = (x2 - x1) + pad * 2, (y2 - y1) + pad * 2
+
+    seed = int.from_bytes(_det_hash(f"smudge-{x1}-{y1}-{x2}-{y2}")[:4], "little")
+    rng = np.random.default_rng(seed)
+
+    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+
+    # Dense organic thumb-smear core blotches so underlying digit is truly illegible
+    for _ in range(16):
+        ox = int(rng.normal(w * 0.5, (x2 - x1) * 0.14))
+        oy = int(rng.normal(h * 0.5, (y2 - y1) * 0.12))
+        rx = int(rng.integers(16, 30))
+        ry = int(rng.integers(9, 17))
+        tone = int(rng.integers(24, 58))
+        alpha = int(rng.integers(175, 240))
+        d.ellipse((ox - rx, oy - ry, ox + rx, oy + ry), fill=(tone, tone + 2, tone + 5, alpha))
+
+    # Diagonal drag streaks
+    for _ in range(20):
+        sx = int(rng.integers(pad, w - pad))
+        sy = int(rng.integers(pad, h - pad))
+        dx = int(rng.integers(-28, 32))
+        dy = int(rng.integers(-8, 10))
+        tone = int(rng.integers(28, 72))
+        alpha = int(rng.integers(140, 220))
+        d.line((sx, sy, sx + dx, sy + dy), fill=(tone, tone + 1, tone + 4, alpha), width=int(rng.integers(2, 6)))
+
+    blurred = layer.filter(ImageFilter.GaussianBlur(radius=2.8))
+
+    # Add fine darker toner speckles so it doesn't look overly smooth
+    arr = np.array(blurred, dtype=np.float32)
+    speck = rng.normal(0.0, 14.0, size=(h, w, 1)).astype(np.float32)
+    active = arr[..., 3:4] > 20.0
+    arr[..., :3] = np.where(active, np.clip(arr[..., :3] + speck, 18, 140), arr[..., :3])
+    smudge = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGBA")
+
+    canvas = base.convert("RGBA")
+    canvas.alpha_composite(smudge, (cx - w // 2, cy - h // 2))
+    base.paste(canvas.convert("RGB"))
+
+
+def _make_batch_no(order_no: str, sku: str, row_idx: int) -> str:
+    h = _det_hash(f"lot-{order_no}-{sku}-{row_idx}")
+    day = 1 + (h[0] % 28)
+    month = 10 + (h[1] % 3)
+    return f"B26{month:02d}{day:02d}"
+
+
+def _make_remark(item: dict[str, Any], row_idx: int) -> str:
+    name = str(item.get("item_name") or "")
+    if any(k in name for k in ("鲜奶", "酸奶", "冷")):
+        return "冷链控温 2-6℃"
+    if any(k in name for k in ("纸箱", "胶带")):
+        return "防潮轻放"
+    if any(k in name for k in ("茶", "咖啡")):
+        return "干燥避光"
+    return _REMARKS_DEFAULT[(row_idx + len(name)) % len(_REMARKS_DEFAULT)]
 
 
 def _render_slip(
@@ -172,129 +389,224 @@ def _render_slip(
     blur_rows: set[int] | None = None,
     missing_rows: set[int] | None = None,
 ) -> tuple[Image.Image, dict[str, Any]]:
-    """Render a photorealistic warm-paper warehouse slip and return exact layout boxes."""
+    """Render an authentic 1200x840 scanned Chinese ERP/WMS three-ply warehouse voucher."""
     is_out = doc_kind == "outbound"
-    accent = (79, 70, 229) if is_out else (2, 132, 199)
-    qty_header = "出库数" if is_out else "实收数"
+    qty_header = "出库数量" if is_out else "实收数量"
+    ink_dark = (22, 24, 28)
+    ink_mid = (66, 70, 76)
+    ink_muted = (112, 116, 122)
+    rule_outer = (44, 48, 54)
+    rule_inner = (138, 142, 148)
+    hdr_fill = (232, 234, 237)
+    lbl_fill = (238, 237, 232)
 
-    img = _make_paper_canvas(f"{doc_kind}-{order_no}")
+    img = _make_paper_canvas(f"{doc_kind}-{order_no}", is_out=is_out)
     d = ImageDraw.Draw(img)
 
-    # Classic double-line printed border
-    d.rectangle((12, 12, SLIP_W - 12, SLIP_H - 12), outline=(148, 163, 184), width=1)
-    d.rectangle((16, 16, SLIP_W - 16, SLIP_H - 16), outline=(203, 213, 225), width=1)
-    d.rectangle((12, 12, SLIP_W - 12, 20), fill=accent)
+    f_sys = _load_font(11)
+    f_title = _load_font(31, bold=True)
+    f_en = _load_font(11)
+    f_lbl = _load_font(12, bold=True)
+    f_meta = _load_font(13)
+    f_no = _load_font(17, bold=True)
+    f_th = _load_font(13, bold=True)
+    f_sku = _load_font(14, bold=True)
+    f_td = _load_font(13)
+    f_mono = _load_font(12)
+    f_qty = _load_font(17, bold=True)
+    f_foot = _load_font(11)
 
-    f_title = _load_font(23, bold=True)
-    f_en = _load_font(10, bold=True)
-    f_lbl = _load_font(11, bold=True)
-    f_meta = _load_font(12)
-    f_no = _load_font(16, bold=True)
-    f_th = _load_font(12, bold=True)
-    f_sku = _load_font(13, bold=True)
-    f_td = _load_font(12)
-    f_qty = _load_font(15, bold=True)
+    # Top ERP system meta line
+    ply_txt = "第一联（出库存根联）" if is_out else "第二联（分仓实收核验联）"
+    d.text((68, 26), f"ERP-WMS-V4.2   |   {ply_txt}", fill=ink_muted, font=f_sys)
+    d.text((1132, 26), "单据模板：TR-STD-02   |   页码：第 1 页 / 共 1 页", fill=ink_muted, font=f_sys, anchor="ra")
 
-    # Header left
-    d.text((28, 34), title, fill=(15, 23, 42), font=f_title)
-    d.text((28, 65), subtitle_en, fill=(100, 116, 139), font=f_en)
-    d.line((28, 86, 540, 86), fill=accent, width=2)
-    d.line((28, 90, 540, 90), fill=(203, 213, 225), width=1)
+    # Monochrome enterprise title + double underline
+    display_title = title.replace("华东智慧仓配 ·", "华东智慧仓配中心 ·").replace("· 实收验收单", "· 调拨实收验收单")
+    d.text((68, 62), display_title, fill=ink_dark, font=f_title)
+    d.text((68, 107), subtitle_en, fill=ink_muted, font=f_en)
+    d.line((68, 130, 720, 130), fill=rule_outer, width=3)
+    d.line((68, 136, 720, 136), fill=rule_inner, width=1)
 
-    # Header right: barcode + prominent order number box
-    order_box = [558, 28, 812, 98]
-    d.rectangle(order_box, fill=(255, 255, 255), outline=(100, 116, 139), width=1)
-    _draw_barcode(d, 572, 35, 226, 26, order_no)
-    d.text((572, 69), "单号", fill=(100, 116, 139), font=f_lbl)
-    d.text((606, 65), order_no, fill=(15, 23, 42), font=f_no)
+    # Right-side crisp black-ruled order box (Code-128 + mini QR + prominent order no)
+    order_box = [752, 54, 1132, 152]
+    d.rectangle(order_box, fill=(252, 251, 248), outline=rule_outer, width=2)
+    _draw_barcode(d, 766, 65, 272, 42, order_no)
+    _draw_mini_qr(d, 1046, 64, 75, order_no)
+    d.line((762, 114, 1038, 114), fill=(208, 210, 214), width=1)
+    d.text((766, 133), "调拨单号：", fill=ink_mid, font=f_lbl, anchor="lm")
+    d.text((836, 133), order_no, fill=ink_dark, font=f_no, anchor="lm")
 
-    # Meta row
-    d.rectangle((28, 108, 812, 140), fill=(241, 245, 249), outline=(203, 213, 225), width=1)
-    d.text((40, 117), f"调出：{warehouse_from}", fill=(51, 65, 85), font=f_meta)
-    d.text((235, 117), f"调入：{warehouse_to}", fill=(51, 65, 85), font=f_meta)
-    d.text((442, 117), f"日期：{doc_date}", fill=(71, 85, 105), font=f_meta)
-    d.text((656, 117), f"经办：{operator}", fill=(71, 85, 105), font=f_meta)
+    # Deterministic wave & truck plate metadata
+    dh = _det_hash(f"meta-{order_no[:15]}")
+    wave_no = f"WV-261224-{1 + (dh[0] % 9):02d}"
+    plate = f"浙A·{chr(65 + (dh[1] % 20))}{dh[2] % 10}{dh[3] % 10}{chr(65 + (dh[4] % 18))}{dh[5] % 10}"
 
-    # Printed Table Header
-    hy1, hy2 = 156, 192
-    d.rectangle((COL_X[0], hy1, COL_X[-1], hy2), fill=(30, 41, 59))
-    hdrs = [*COL_HEADERS[:5], qty_header, COL_HEADERS[6]]
+    # 2-row x 4-col structured ERP metadata grid
+    mx = [68, 154, 336, 422, 604, 690, 866, 952, 1132]
+    my1, my3 = 166, 234
+    meta_rows = [
+        [("调出仓库", warehouse_from), ("调入分仓", warehouse_to), ("制单日期", doc_date), ("作业波次", wave_no)],
+        [("业务类型", "仓间调拨"), ("承运车牌", plate), ("经办人员", operator), ("结算方式", "内部调拨核算")],
+    ]
+    d.rectangle((mx[0], my1, mx[-1], my3), fill=(252, 251, 248))
+    for ri, pairs in enumerate(meta_rows):
+        ry1 = my1 + ri * 34
+        ry2 = ry1 + 34
+        for ci, (k, v) in enumerate(pairs):
+            lx1, lx2, vx2 = mx[ci * 2], mx[ci * 2 + 1], mx[ci * 2 + 2]
+            d.rectangle((lx1, ry1, lx2, ry2), fill=lbl_fill, outline=rule_inner, width=1)
+            d.rectangle((lx2, ry1, vx2, ry2), outline=rule_inner, width=1)
+            d.text(((lx1 + lx2) // 2, (ry1 + ry2) // 2), k, fill=ink_mid, font=f_lbl, anchor="mm")
+            d.text((lx2 + 10, (ry1 + ry2) // 2), v, fill=ink_dark, font=f_meta, anchor="lm")
+    d.rectangle((mx[0], my1, mx[-1], my3), outline=rule_outer, width=2)
+
+    # High-density 8-column black-ruled ERP form table
+    hy1, hy2 = 252, 296
+    row_h = 54
+    d.rectangle((COL_X[0], hy1, COL_X[-1], hy2), fill=hdr_fill)
+    hdrs = [*COL_HEADERS[:6], qty_header, COL_HEADERS[7]]
     for i, lbl in enumerate(hdrs):
-        cx = (COL_X[i] + COL_X[i + 1]) // 2 if i in (0, 3, 4, 5) else COL_X[i] + 9
-        anchor = "mm" if i in (0, 3, 4, 5) else "lm"
-        d.text((cx, (hy1 + hy2) // 2), lbl, fill=(255, 255, 255), font=f_th, anchor=anchor)
+        d.line((COL_X[i], hy1, COL_X[i], hy2), fill=rule_inner, width=1)
+        cx = (COL_X[i] + COL_X[i + 1]) // 2 if i in (0, 3, 4, 5, 6) else COL_X[i] + 10
+        anchor = "mm" if i in (0, 3, 4, 5, 6) else "lm"
+        d.text((cx, (hy1 + hy2) // 2), lbl, fill=ink_dark, font=f_th, anchor=anchor)
 
     row_boxes: dict[int, list[int]] = {}
     qty_boxes: dict[int, list[int]] = {}
     sku_row_boxes: dict[str, list[list[int]]] = {}
     sku_qty_boxes: dict[str, list[list[int]]] = {}
-    row_h = 50
 
-    for idx, item in enumerate(rows):
+    display_rows = max(_MIN_TABLE_ROWS, len(rows))
+    for idx in range(display_rows):
         y1 = hy2 + idx * row_h
         y2 = y1 + row_h
-        bg = (255, 255, 255) if idx % 2 == 0 else (246, 247, 250)
-        d.rectangle((COL_X[0], y1, COL_X[-1], y2), fill=bg, outline=(203, 213, 225), width=1)
+        bg = (252, 251, 248) if idx % 2 == 0 else (246, 245, 241)
+        d.rectangle((COL_X[0], y1, COL_X[-1], y2), fill=bg, outline=rule_inner, width=1)
         for vx in COL_X[1:-1]:
-            d.line((vx, y1, vx, y2), fill=(226, 232, 240), width=1)
+            d.line((vx, y1, vx, y2), fill=rule_inner, width=1)
 
+        if idx >= len(rows):
+            if idx == len(rows):
+                d.text((COL_X[2] + 10, (y1 + y2) // 2), "（以下空白）", fill=(154, 156, 160), font=f_td, anchor="lm")
+            continue
+
+        item = rows[idx]
         rno = int(item["row_index"])
         sku = str(item["sku_code"])
-        spec_txt = f" · {item['spec']}" if item.get("spec") else ""
+        spec_txt = f"  [{item['spec']}]" if item.get("spec") else ""
         desc = f"{item['item_name']}{spec_txt}"
         unit = str(item.get("unit") or ("箱" if item.get("spec") in ("箱", "瓶", "盒") else "件"))
+        batch = _make_batch_no(order_no, sku, rno)
+        remark = _make_remark(item, rno)
         qty_str = "" if item.get("qty") is None else str(item["qty"])
-        note = "字迹偏淡" if (blur_rows and rno in blur_rows) else (
-            "封签覆盖" if (seal_rows and rno in seal_rows) else (
-                "墨迹污损" if (missing_rows and rno in missing_rows) else "正常"
-            )
-        )
-        note_color = (180, 83, 9) if note != "正常" else (100, 116, 139)
 
-        d.text(((COL_X[0] + COL_X[1]) // 2, (y1 + y2) // 2), str(rno), fill=(100, 116, 139), font=f_td, anchor="mm")
-        d.text((COL_X[1] + 9, (y1 + y2) // 2), sku, fill=(15, 23, 42), font=f_sku, anchor="lm")
-        d.text((COL_X[2] + 9, (y1 + y2) // 2), desc, fill=(51, 65, 85), font=f_td, anchor="lm")
-        d.text(((COL_X[3] + COL_X[4]) // 2, (y1 + y2) // 2), str(item.get("bin") or "-"), fill=(71, 85, 105), font=f_td, anchor="mm")
-        d.text(((COL_X[4] + COL_X[5]) // 2, (y1 + y2) // 2), unit, fill=(100, 116, 139), font=f_td, anchor="mm")
-        if qty_str and not (seal_rows and rno in seal_rows) and not (missing_rows and rno in missing_rows):
-            d.text(((COL_X[5] + COL_X[6]) // 2, (y1 + y2) // 2), qty_str, fill=(15, 23, 42), font=f_qty, anchor="mm")
-        d.text((COL_X[6] + 9, (y1 + y2) // 2), note, fill=note_color, font=f_td, anchor="lm")
+        d.text(((COL_X[0] + COL_X[1]) // 2, (y1 + y2) // 2), str(rno), fill=ink_mid, font=f_td, anchor="mm")
+        d.text((COL_X[1] + 10, (y1 + y2) // 2), sku, fill=ink_dark, font=f_sku, anchor="lm")
+        d.text((COL_X[2] + 10, (y1 + y2) // 2), desc, fill=ink_dark, font=f_td, anchor="lm")
+        d.text(((COL_X[3] + COL_X[4]) // 2, (y1 + y2) // 2), batch, fill=ink_mid, font=f_mono, anchor="mm")
+        d.text(((COL_X[4] + COL_X[5]) // 2, (y1 + y2) // 2), str(item.get("bin") or "-"), fill=ink_mid, font=f_td, anchor="mm")
+        d.text(((COL_X[5] + COL_X[6]) // 2, (y1 + y2) // 2), unit, fill=ink_mid, font=f_td, anchor="mm")
+
+        is_blur = bool(blur_rows and rno in blur_rows)
+        is_seal = bool(seal_rows and rno in seal_rows)
+        is_miss = bool(missing_rows and rno in missing_rows)
+
+        if qty_str and not is_blur:
+            d.text(((COL_X[6] + COL_X[7]) // 2, (y1 + y2) // 2), qty_str, fill=ink_dark, font=f_qty, anchor="mm")
+
+        # Never print defect spoiler remarks — keep realistic logistics notes
+        d.text((COL_X[7] + 10, (y1 + y2) // 2), remark, fill=ink_mid, font=f_td, anchor="lm")
 
         rb = [COL_X[0], y1, COL_X[-1], y2]
-        qb = [COL_X[5], y1, COL_X[6], y2]
+        qb = [COL_X[6], y1, COL_X[7], y2]
         row_boxes[rno] = rb
         qty_boxes[rno] = qb
         sku_row_boxes.setdefault(sku, []).append(rb)
         sku_qty_boxes.setdefault(sku, []).append(qb)
 
-        if blur_rows and rno in blur_rows:
-            crop = img.crop((COL_X[5] + 6, y1 + 4, COL_X[6] - 6, y2 - 4))
-            img.paste(crop.filter(ImageFilter.GaussianBlur(radius=1.05)), (COL_X[5] + 6, y1 + 4))
-        if missing_rows and rno in missing_rows:
+        # Authentic physical defects applied after base ink rendering
+        if is_blur and qty_str:
+            cell_patch = img.crop((COL_X[6] + 4, y1 + 4, COL_X[7] - 4, y2 - 4))
+            pd = ImageDraw.Draw(cell_patch)
+            pw, ph = cell_patch.size
+            pd.text((pw // 2, ph // 2), qty_str, fill=(116, 120, 126), font=f_qty, anchor="mm")
+            # Mild thermal-head dropout vertical streaks
+            for sx in (pw // 2 - 9, pw // 2 + 2, pw // 2 + 12):
+                pd.line((sx, 6, sx, ph - 6), fill=bg, width=1)
+            img.paste(cell_patch.filter(ImageFilter.GaussianBlur(radius=1.1)), (COL_X[6] + 4, y1 + 4))
+            d = ImageDraw.Draw(img)
+        if is_miss:
             _draw_ink_smudge(img, qb)
-        if seal_rows and rno in seal_rows:
-            _draw_tape_seal(img, qb, "封签 SEAL")
+            d = ImageDraw.Draw(img)
+        if is_seal:
+            _draw_tape_seal(img, qb)
+            d = ImageDraw.Draw(img)
 
-    # Summary strip right under table
-    sum_y = hy2 + len(rows) * row_h + 16
+        # Subtle blue ballpoint-pen checkmarks on normal rows of received slips
+        if not is_out and not (is_blur or is_miss or is_seal):
+            _draw_blue_check(img, COL_X[7] - 20, (y1 + y2) // 2, f"{order_no}-{rno}")
+            d = ImageDraw.Draw(img)
+
+    # Integrated table total row (合计)
+    ty1 = hy2 + display_rows * row_h
+    ty2 = ty1 + 40
     total_qty = sum(int(r["qty"]) for r in rows if type(r.get("qty")) is int)
-    has_issue = any(r.get("issue") for r in rows)
-    d = ImageDraw.Draw(img)
-    d.line((28, sum_y - 4, 812, sum_y - 4), fill=(203, 213, 225), width=1)
-    summary_left = f"合计明细：{len(rows)} 行" + (
-        "   |   表尾合计：存在污损/封签遮挡，需复核" if has_issue else f"   |   表尾印刷合计：{total_qty} 件"
-    )
-    d.text((30, sum_y + 4), summary_left, fill=(51, 65, 85), font=f_meta)
+    d.rectangle((COL_X[0], ty1, COL_X[-1], ty2), fill=hdr_fill, outline=rule_inner, width=1)
+    d.line((COL_X[2], ty1, COL_X[2], ty2), fill=rule_inner, width=1)
+    d.line((COL_X[6], ty1, COL_X[6], ty2), fill=rule_inner, width=1)
+    d.line((COL_X[7], ty1, COL_X[7], ty2), fill=rule_inner, width=1)
+    d.text(((COL_X[0] + COL_X[2]) // 2, (ty1 + ty2) // 2), "合   计", fill=ink_dark, font=f_th, anchor="mm")
+    d.text((COL_X[2] + 10, (ty1 + ty2) // 2), f"共 {len(rows)} 项明细物料", fill=ink_mid, font=f_meta, anchor="lm")
+    if is_out:
+        d.text(((COL_X[6] + COL_X[7]) // 2, (ty1 + ty2) // 2), str(total_qty), fill=ink_dark, font=f_qty, anchor="mm")
+        d.text((COL_X[7] + 10, (ty1 + ty2) // 2), "出库制单复核", fill=ink_mid, font=f_meta, anchor="lm")
+    else:
+        d.text(((COL_X[6] + COL_X[7]) // 2, (ty1 + ty2) // 2), "________", fill=ink_muted, font=f_meta, anchor="mm")
+        d.text((COL_X[7] + 10, (ty1 + ty2) // 2), "以现场实收签收为准", fill=ink_mid, font=f_meta, anchor="lm")
 
-    # Signatures & clean footer red circular stamp (never overlaps table rows!)
-    d.line((28, SLIP_H - 96, 812, SLIP_H - 96), fill=(226, 232, 240), width=1)
-    d.text((30, SLIP_H - 70), "发货复核签字：________________    承运人签字：________________", fill=(71, 85, 105), font=f_meta)
-    d.text((30, SLIP_H - 42), "打印时间：2026-12-24 09:42:18  ·  系统联：第一联（财务核销/存根）", fill=(148, 163, 184), font=f_lbl)
-    _draw_footer_stamp(img, 730, SLIP_H - 64, "华东智慧仓配", "出库专用章" if is_out else "收货验收章")
+    # Crisp 2px outer charcoal frame around header + body + total
+    d.rectangle((COL_X[0], hy1, COL_X[-1], ty2), outline=rule_outer, width=2)
+    d.line((COL_X[0], hy2, COL_X[-1], hy2), fill=rule_outer, width=1)
+    d.line((COL_X[0], ty1, COL_X[-1], ty1), fill=rule_outer, width=1)
+
+    # Footer signatures with organic pen strokes & distressed rubber stamp
+    sig_y = 758
+    d.text((68, sig_y), "发货复核：_______________", fill=ink_dark, font=f_meta, anchor="lm")
+    d.text((342, sig_y), "承运签收：_______________", fill=ink_dark, font=f_meta, anchor="lm")
+    d.text((616, sig_y), "收货验收：_______________", fill=ink_dark, font=f_meta, anchor="lm")
+    _draw_hand_signature(img, 146, sig_y - 4, f"out-{order_no}", blue=False)
+    if not is_out:
+        _draw_hand_signature(img, 420, sig_y - 4, f"drv-{order_no}", blue=False)
+        _draw_hand_signature(img, 694, sig_y - 4, f"rec-{order_no}", blue=True)
+
+    d = ImageDraw.Draw(img)
+    d.text(
+        (68, 796),
+        "打印时间：2026-12-24 09:42:18   ·   打印终端：WMS-PRT-HZ04   ·   本单涂改无效，数量或单号异常须留存原单并报主管复核",
+        fill=ink_muted,
+        font=f_foot,
+        anchor="lm",
+    )
+    _draw_footer_stamp(
+        img,
+        1044,
+        772,
+        "华东智慧仓配中心",
+        "出库复核章" if is_out else "收货验收章",
+        f"{doc_kind}-{order_no}",
+    )
+
+    # Final subtle optical scan micro-grain
+    seed_f = int.from_bytes(_det_hash(f"scan-{doc_kind}-{order_no}")[:4], "little")
+    rng_f = np.random.default_rng(seed_f)
+    final_arr = np.array(img, dtype=np.int16)
+    final_arr += rng_f.integers(-1, 2, size=(SLIP_H, SLIP_W, 1), dtype=np.int16)
+    img = Image.fromarray(np.clip(final_arr, 0, 255).astype(np.uint8), mode="RGB")
 
     layout = {
         "order_box": order_box,
-        "header_qty_box": [COL_X[5], hy1, COL_X[6], hy2],
+        "header_qty_box": [COL_X[6], hy1, COL_X[7], hy2],
         "row_boxes": row_boxes,
         "qty_boxes": qty_boxes,
         "sku_row_boxes": sku_row_boxes,

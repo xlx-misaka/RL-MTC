@@ -488,7 +488,7 @@
     .doc-en { font-family: var(--mono); font-size: 10px; color: var(--faint); letter-spacing: 0.4px; }
     .doc-meta { font-family: var(--mono); font-size: 11.2px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
-    /* Sub-pixel-accurate container-query wrapper for 840x590 slips */
+    /* Sub-pixel-accurate container-query wrapper for 1200x840 slips */
     .doc-body {
       flex: 1; min-height: 0; width: 100%;
       container-type: size;
@@ -498,8 +498,8 @@
     }
     .doc-stage {
       position: relative;
-      width: min(100cqw, calc(100cqh * var(--slip-w, 840) / var(--slip-h, 590)));
-      height: min(100cqh, calc(100cqw * var(--slip-h, 590) / var(--slip-w, 840)));
+      width: min(100cqw, calc(100cqh * var(--slip-w, 1200) / var(--slip-h, 840)));
+      height: min(100cqh, calc(100cqw * var(--slip-h, 840) / var(--slip-w, 1200)));
       border-radius: 6px; overflow: hidden;
       cursor: zoom-in; background: #fff;
       box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
@@ -865,12 +865,28 @@
       letter-spacing: 0.25px; display: inline-flex; align-items: center; gap: 7px;
     }
     .b-insight-bar {
-      padding: 10px 14px; border-radius: 11px;
-      background: rgba(56, 189, 248, 0.06);
-      border: 1px solid rgba(56, 189, 248, 0.2);
-      color: #e0f2fe; font-size: 11.8px; line-height: 1.6;
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+      padding: 12px 14px; border-radius: 12px;
+      background: rgba(56, 189, 248, 0.045);
+      border: 1px solid rgba(56, 189, 248, 0.16);
     }
-    .b-insight-bar strong { color: #ffffff; font-weight: 700; }
+    .b-ins-col { min-width: 0; }
+    .b-ins-col + .b-ins-col {
+      border-left: 1px solid rgba(255, 255, 255, 0.08);
+      padding-left: 12px;
+    }
+    .b-ins-head {
+      font-size: 11px; font-weight: 700; color: var(--ink);
+      display: flex; align-items: center; gap: 6px; margin-bottom: 4px;
+    }
+    .b-ins-body {
+      font-size: 11.2px; color: var(--text); line-height: 1.55;
+    }
+    .b-ins-body strong { color: #ffffff; font-weight: 600; }
+    @media (max-width: 960px) {
+      .b-insight-bar { grid-template-columns: 1fr; }
+      .b-ins-col + .b-ins-col { border-left: 0; padding-left: 0; border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 10px; }
+    }
     .b-kpi.p1-peak {
       border-color: var(--ok-line);
       background: linear-gradient(155deg, rgba(52, 211, 153, 0.13), rgba(14, 18, 30, 0.86));
@@ -1198,7 +1214,7 @@
       .slips-grid, .ev-split, .bench-grid, .bench-imgs, .r3-grid, .upload-grid, .form-grid { grid-template-columns: 1fr; }
       .ev-well + .ev-well { border-left: 0; border-top: 1px solid var(--line); }
       .doc-body { container-type: normal; }
-      .doc-stage { width: 100%; height: auto; aspect-ratio: 840 / 590; }
+      .doc-stage { width: 100%; height: auto; aspect-ratio: 1200 / 840; }
       .inspector { border-left: 0; border-top: 1px solid var(--line); }
       .sku-bar { height: auto; flex-wrap: wrap; }
     }
@@ -1265,11 +1281,6 @@
       </div>
       <div class="sb-controls">
         <input class="sb-search" id="libSearchInput" type="search" placeholder="搜索调拨单号或分仓…">
-        <div class="seg" id="libFilters" style="width:100%;">
-          <button class="active" data-f="all" type="button" style="flex:1;">全部</button>
-          <button data-f="builtin" type="button" style="flex:1;">示例单据</button>
-          <button data-f="custom" type="button" style="flex:1;">我的上传</button>
-        </div>
       </div>
       <div class="sb-list" id="libList"></div>
       <div class="sb-foot">
@@ -1338,7 +1349,7 @@
           <div class="doc-body">
             <div class="doc-stage" id="outStage">
               <img id="outImg" alt="出库单">
-              <svg class="doc-svg" id="outSvg" viewBox="0 0 840 590" preserveAspectRatio="xMidYMid meet"></svg>
+              <svg class="doc-svg" id="outSvg" viewBox="0 0 1200 840" preserveAspectRatio="xMidYMid meet"></svg>
               <div class="scan-line"></div>
             </div>
           </div>
@@ -1352,7 +1363,7 @@
           <div class="doc-body">
             <div class="doc-stage" id="recStage">
               <img id="recImg" alt="实收单">
-              <svg class="doc-svg" id="recSvg" viewBox="0 0 840 590" preserveAspectRatio="xMidYMid meet"></svg>
+              <svg class="doc-svg" id="recSvg" viewBox="0 0 1200 840" preserveAspectRatio="xMidYMid meet"></svg>
               <div class="scan-line"></div>
             </div>
           </div>
@@ -1457,15 +1468,15 @@
 
       <!-- P1 Single-Model Training Progression -->
       <div class="b-sec-head">
-        <span class="b-sec-title"><span class="dot ok"></span>P1 · 专项训练后的小模型亲自答题（Qwen3-VL-4B-Instruct）</span>
+        <span class="b-sec-title"><span class="dot ok"></span>P1 · 专项训练单模型评测（Qwen3-VL-4B-Instruct 独立作答）</span>
         <span class="mono-pill" style="background:var(--ok-soft); color:var(--ok); border-color:var(--ok-line);">有微调 · 全量测试集 · 零无效调用</span>
       </div>
       <div class="b-kpi-grid" id="bP1Grid"></div>
 
       <!-- P2 Frozen-8B Collaborative Visual Anchoring Ablation -->
       <div class="b-sec-head">
-        <span class="b-sec-title"><span class="dot c4b"></span>P2 · 未微调的冻结大模型独立答题（Qwen3-VL-8B-Instruct + 4B 画框辅助）</span>
-        <span style="font-size:10.8px; color:var(--faint);">8B 零微调 · 4B 不剧透答案 · 同规划器配对 Bootstrap 95% CI</span>
+        <span class="b-sec-title"><span class="dot c4b"></span>P2 · 冻结大模型视觉协同消融（Qwen3-VL-8B-Instruct 零微调盲审）</span>
+        <span style="font-size:10.8px; color:var(--faint);">8B 零微调 · 仅传编辑图（隔离答案） · 配对 Bootstrap 95% CI</span>
       </div>
       <div class="b-kpi-grid" id="bKpiGrid"></div>
 
@@ -1697,7 +1708,6 @@
       customRec: "",
       customRegions: "",
       editingLibId: null,
-      libFilter: "all",
       libSearch: "",
       libDir: "data/warehouse",
       selectedMode: "mock",
@@ -1884,8 +1894,8 @@
         return;
       }
       const g = wh.data.geometry;
-      const w = g?.width || 840;
-      const h = g?.height || 590;
+      const w = g?.width || 1200;
+      const h = g?.height || 840;
       outSvg.setAttribute("viewBox", `0 0 ${w} ${h}`);
       recSvg.setAttribute("viewBox", `0 0 ${w} ${h}`);
 
@@ -2028,10 +2038,10 @@
       $("dlRecLink").href = `/api/warehouse/image/${encodeURIComponent(caseId)}/received?download=1`;
 
       const g = wh.data.geometry || {};
-      $("outStage").style.setProperty("--slip-w", String(g.outbound_width || g.width || 840));
-      $("outStage").style.setProperty("--slip-h", String(g.outbound_height || g.height || 590));
-      $("recStage").style.setProperty("--slip-w", String(g.received_width || g.width || 840));
-      $("recStage").style.setProperty("--slip-h", String(g.received_height || g.height || 590));
+      $("outStage").style.setProperty("--slip-w", String(g.outbound_width || g.width || 1200));
+      $("outStage").style.setProperty("--slip-h", String(g.outbound_height || g.height || 840));
+      $("recStage").style.setProperty("--slip-w", String(g.received_width || g.width || 1200));
+      $("recStage").style.setProperty("--slip-h", String(g.received_height || g.height || 840));
 
       $("showcaseOrderNo").textContent = `待核单号 ${wh.data.order_no_out}`;
       $("showcaseOrderNo").classList.remove("conflict");
@@ -2349,15 +2359,11 @@
     function renderSidebar() {
       const q = (wh.libSearch || "").trim().toLowerCase();
       const filtered = wh.cases.filter((c) => {
-        if (wh.libFilter === "custom" && c.source !== "custom") return false;
-        if (wh.libFilter === "builtin" && c.source === "custom") return false;
         if (!q) return true;
         return `${c.order_no_out || ""} ${c.label || ""} ${c.summary || ""}`.toLowerCase().includes(q);
       });
-      const customCnt = wh.cases.filter((c) => c.source === "custom").length;
-      const builtinCnt = wh.cases.length - customCnt;
       $("libraryCount").textContent = String(wh.cases.length);
-      $("libCountHint").textContent = `${builtinCnt} 示例 · ${customCnt} 上传`;
+      $("libCountHint").textContent = `共 ${wh.cases.length} 笔单据`;
       $("libPathTag").textContent = wh.libDir;
 
       if (!filtered.length) {
@@ -2368,18 +2374,7 @@
       const ts = Date.now();
       const customItems = filtered.filter((c) => c.source === "custom");
       const builtinItems = filtered.filter((c) => c.source !== "custom");
-      let html = "";
-      if (wh.libFilter === "all" && customItems.length) {
-        html += `<div class="sb-group-label">我的上传 · ${customItems.length}</div>`;
-        html += customItems.map((c) => sidebarCardHtml(c, ts)).join("");
-        if (builtinItems.length) {
-          html += `<div class="sb-group-label" style="margin-top:4px;">示例单据 · ${builtinItems.length}</div>`;
-        }
-        html += builtinItems.map((c) => sidebarCardHtml(c, ts)).join("");
-      } else {
-        html = filtered.map((c) => sidebarCardHtml(c, ts)).join("");
-      }
-      $("libList").innerHTML = html;
+      $("libList").innerHTML = [...customItems, ...builtinItems].map((c) => sidebarCardHtml(c, ts)).join("");
 
       $("libList").querySelectorAll(".sb-card[data-lib-open]").forEach((card) => {
         card.addEventListener("click", (e) => {
@@ -2511,7 +2506,7 @@
           sub: p1Sft ? `工具率 ${fmtPct(p1Sft.tool_rate)} · ${(p1Sft.seconds || 0).toFixed(2)}s` : "未加载",
         },
         {
-          cls: "", bar: "c4b", label: "GRPO-50（高工具率）", badge: `<span class="pill c4b">协同首选</span>`,
+          cls: "", bar: "c4b", label: "GRPO-50（保留工具）", badge: `<span class="pill c4b">高工具率</span>`,
           val: p1G50 ? fmtPct(p1G50.accuracy) : "—", pct: (p1G50?.accuracy || 0) * 100,
           delta: p1Delta(p1G50).txt, dCls: p1Delta(p1G50).cls,
           sub: p1G50 ? `工具率 ${fmtPct(p1G50.tool_rate)} · ${(p1G50.seconds || 0).toFixed(2)}s` : "未加载",
@@ -2555,7 +2550,7 @@
       };
       const ciLine = (pair, fallback) => {
         if (!pair || !Array.isArray(pair.ci95_pp)) return fallback;
-        return `95% CI [${pair.ci95_pp[0] >= 0 ? "+" : ""}${pair.ci95_pp[0].toFixed(2)}, ${pair.ci95_pp[1] >= 0 ? "+" : ""}${pair.ci95_pp[1].toFixed(2)}]`;
+        return `较仅文字 95% CI [${pair.ci95_pp[0] >= 0 ? "+" : ""}${pair.ci95_pp[0].toFixed(2)}, ${pair.ci95_pp[1] >= 0 ? "+" : ""}${pair.ci95_pp[1].toFixed(2)}]`;
       };
       const cards = [
         {
@@ -2572,7 +2567,7 @@
           sub: "对照实验 · 验证纯文本定位无视觉增益",
         },
         {
-          cls: "highlight", bar: "c4b", label: "视觉编辑协同（GRPO-50）", badge: sigBadge(rt2rl),
+          cls: "", bar: "c4b", label: "视觉编辑协同（GRPO-50）", badge: sigBadge(rt2rl),
           val: fmtPct(rl.accuracy), pct: (rl.accuracy || 0) * 100,
           delta: rt2rl ? fmtPp(rt2rl.change_pp) : "—",
           dCls: rt2rl ? (rt2rl.change_pp >= 0 ? "up" : "down") : "flat",
@@ -2597,9 +2592,22 @@
           <div class="b-kpi-sub">${esc(c.sub)}</div>
         </div>`).join("");
 
-      $("bInsightBar").innerHTML = bSplit === "chart_test"
-        ? "<strong>为什么 P2 双模型（69.13% / 69.98%）低于 P1 单模型（76.88%）？</strong> 两排答题主角不同：P1 是经过专项训练的 4B 亲自答题（48.31% → 76.88%）；P2 是<strong>完全未微调的冻结 8B</strong> 独立答题，且 4B 严禁传答案或推理、只在图上画框辅助——8B 原生裸考仅 64.77%，纯文字提示无效（-0.61 pp），叠加视觉框后显著涨至 <strong>69.13%（+4.96 pp）</strong> / <strong>69.98%（+6.66 pp）</strong>，证明不改大模型参数也能靠纯视觉锚定稳定提分。"
-        : "<strong>跨题型互补与系统升级动因：</strong> 表格在训练池仅占 3.8%，专项训完的 4B 达 <strong>65.13%</strong>（较 Base +9.54 pp 显著），而未微调的冻结 8B 原生底子即达 <strong>72.37%</strong>，体现大模型的通用泛化优势；同时 GRPO-50 与 Base 协同差值（-1.32 pp）CI 含 0，说明单纯画框不增加像素清晰度——这直接驱动仓配核单升级为 <strong>2× 局部裁剪放大（zoom_qty_cell）+ 独立盲审 + 确定性终审（reconcile()）</strong>。";
+      const insightCols = bSplit === "chart_test"
+        ? [
+            { dot: "ok", head: "答题主体差异（P1 vs P2）", body: "P1 由经 CoT-SFT + GRPO 专项训练的 Qwen3-VL-4B 独立作答（48.31% → <strong>76.88%</strong>）；P2 由<strong>零微调的冻结 Qwen3-VL-8B</strong> 隔离盲审作答，直答起点为 64.77%。" },
+            { dot: "c8b", head: "纯视觉锚定增益（P2 消融）", body: "仅文字区域提示无正向增益（-0.61 pp）；叠加视觉编辑图后显著提升至 <strong>69.13%（+4.96 pp）</strong> 与 <strong>69.98%（+6.66 pp）</strong>，验证了免微调纯视觉提分机制。" },
+            { dot: "c4b", head: "规划器对比与演进方向", body: "GRPO-50 与 Base 4B 协同差值 -0.85 pp（<strong>CI 含 0，统计持平</strong>），因 GRPO 奖励仅面向 4B 自身优化；后续将引入 8B 读数联合奖励与局部裁剪放大工具。" },
+          ]
+        : [
+            { dot: "ok", head: "跨题型泛化互补", body: "表格题在训练池仅占 3.8%，专项训练后的 Qwen3-VL-4B 仍显著提升 +9.54 pp 至 <strong>65.13%</strong>；冻结 Qwen3-VL-8B 原生直答达 <strong>72.37%</strong>，体现通用大模型泛化优势。" },
+            { dot: "c8b", head: "单纯画框的像素边界", body: "表格画框协同（70.39% / 71.71%）与直答（72.37%）置信区间含 0，原因在于单纯叠框不增加局部像素清晰度，难以改善密集细小单元格读数。" },
+            { dot: "c4b", head: "仓配核单架构升级", body: "上述边界直接驱动系统升级：将画框替换为 <strong>2× 局部裁剪放大（zoom_qty_cell）</strong>，并结合零锚定独立盲审与确定性终审引擎（<strong>reconcile()</strong>）。" },
+          ];
+      $("bInsightBar").innerHTML = insightCols.map((it) => `
+        <div class="b-ins-col">
+          <div class="b-ins-head"><span class="dot ${it.dot}"></span>${esc(it.head)}</div>
+          <div class="b-ins-body">${it.body}</div>
+        </div>`).join("");
     }
 
     const BENCH_FILTER_DESC = {
@@ -2824,13 +2832,6 @@
       $("openAddModalBtn").addEventListener("click", () => {
         resetLibForm();
         $("libraryModal").classList.add("show");
-      });
-      $("libFilters").querySelectorAll("button").forEach((b) => {
-        b.addEventListener("click", () => {
-          wh.libFilter = b.dataset.f;
-          $("libFilters").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
-          renderSidebar();
-        });
       });
       $("cancelLibEditBtn").addEventListener("click", () => {
         resetLibForm();

@@ -113,8 +113,8 @@ class WarehouseDocumentLibrary:
         has_regions = (doc_dir / "regions.json").is_file()
         out_path = doc_dir / "outbound.png"
         rec_path = doc_dir / "received.png"
-        ow, oh = _image_size(out_path) if out_path.is_file() else (840, 590)
-        rw, rh = _image_size(rec_path) if rec_path.is_file() else (840, 590)
+        ow, oh = _image_size(out_path) if out_path.is_file() else (1200, 840)
+        rw, rh = _image_size(rec_path) if rec_path.is_file() else (1200, 840)
         return {
             "id": doc_id,
             "source": "custom",
