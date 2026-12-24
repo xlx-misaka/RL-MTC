@@ -18,6 +18,7 @@
 服务启动时自动将 7 笔示例待核调拨单（`1200 × 840` 扫描仿真三联 ERP 单据）落盘至 `data/warehouse/builtin/<01..07>/`（含 `outbound.png`、`received.png`、`regions.json`、`meta.json`），且不覆盖用户手工替换的 PNG。Web 端通过左侧可折叠「**单据素材库**」边栏支持统一列表浏览、搜索、`+ 上传单据` 弹窗新增、替换编辑与删除，自定义单据持久化至 `data/warehouse/custom/<doc_id>/`（已被 `.gitignore` 排除）。
 
 常用 REST API：
+
 - `GET /api/warehouse/cases`：列出所有自定义与示例待核调拨单（含缩略图 URL 与坐标标注状态）
 - `POST /api/warehouse/cases`：上传双单图片与可选 `regions.json` 并持久化保存（返回 `201`）
 - `PUT /api/warehouse/case/{id}`：编辑自定义单据元数据、替换图片或更新标注
