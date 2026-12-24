@@ -18,6 +18,7 @@ import modal
 
 from rlmtc.config import (
     COLLAB_EDIT_MODES,
+    DEFAULT_COLLAB_BATCH_SIZE,
     DEFAULT_COLLAB_EDIT_MODE,
     DEFAULT_COLLAB_MAX_NEW_TOKENS,
     DEFAULT_EVAL_BATCH_SIZE,
@@ -516,7 +517,7 @@ def main(
     limit: int = -1,
     prefix: int = 0,
     direct: bool = False,
-    batch_size: int = DEFAULT_EVAL_BATCH_SIZE,
+    batch_size: int = 0,
     max_new_tokens: int = 0,
     resume: bool = False,
     text_ablation: bool = False,
@@ -547,7 +548,7 @@ def main(
             _with_runtime(cot_sft_job, gpu=gpu, hf_secret=hf_secret),
             model=model,
             image_tokens=image_tokens or 768,
-            batch_size=batch_size if batch_size != DEFAULT_EVAL_BATCH_SIZE else 128,
+            batch_size=batch_size or 128,
             max_tokens=max_new_tokens or 256,
         )
     elif task == "train":
@@ -602,10 +603,16 @@ def main(
         if not run_dir:
             raise ValueError("Pass --run-dir pointing to the GRPO directory")
         resolved_limit = DEFAULT_VALIDATE_LIMIT if limit < 0 else limit
+        resolved_batch_size = batch_size or DEFAULT_EVAL_BATCH_SIZE
         resolved_max_tokens = max_new_tokens or DEFAULT_MAX_NEW_TOKENS
-        if resolved_limit < 0 or interval < 0 or batch_size < 1 or resolved_max_tokens < 1:
+        if (
+            resolved_limit < 0
+            or interval < 0
+            or resolved_batch_size < 1
+            or resolved_max_tokens < 1
+        ):
             raise ValueError("Invalid validation parameters")
-        validate_batch_boundary(prefix, resolved_limit, batch_size)
+        validate_batch_boundary(prefix, resolved_limit, resolved_batch_size)
         _spawn_and_wait(
             f"{task} {split}",
             _with_runtime(eval_job, gpu=gpu, hf_secret=hf_secret),
@@ -616,7 +623,7 @@ def main(
             model=model,
             limit=resolved_limit,
             interval=interval,
-            batch_size=batch_size,
+            batch_size=resolved_batch_size,
         )
     elif task in {"eval", "collab"}:
         collab = task == "collab"
@@ -625,10 +632,13 @@ def main(
         if collab and edit_mode not in COLLAB_EDIT_MODES:
             raise ValueError(f"--edit-mode must be one of {COLLAB_EDIT_MODES}")
         resolved_limit = 0 if limit < 0 else limit
+        resolved_batch_size = batch_size or (
+            DEFAULT_COLLAB_BATCH_SIZE if collab else DEFAULT_EVAL_BATCH_SIZE
+        )
         resolved_max_tokens = max_new_tokens or (
             DEFAULT_COLLAB_MAX_NEW_TOKENS if collab else DEFAULT_MAX_NEW_TOKENS
         )
-        if resolved_limit < 0 or batch_size < 1 or resolved_max_tokens < 1:
+        if resolved_limit < 0 or resolved_batch_size < 1 or resolved_max_tokens < 1:
             raise ValueError("Invalid evaluation parameters")
         output = f"outputs/collab/{split}" if collab else f"outputs/eval/{split}.jsonl"
         _spawn_and_wait(
@@ -640,7 +650,7 @@ def main(
             split=split,
             limit=resolved_limit,
             direct=direct and not collab,
-            batch_size=batch_size,
+            batch_size=resolved_batch_size,
             image_tokens=image_tokens,
             max_new_tokens=resolved_max_tokens,
             resume=resume,

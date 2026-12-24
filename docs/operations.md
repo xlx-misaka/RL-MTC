@@ -104,10 +104,11 @@ PYTHONPATH=src uv run --locked --extra gpu python -m rlmtc.eval.compare \
 
 # 8B 协同评测（传入 --adapter 时仅对比 8B direct vs 训练后 4B+8B，省略未训练 base 4B+8B；
 # 默认 --edit-mode overlay 原图叠加高亮/框选保留完整上下文，--max-new-tokens 1024，统一格式约束（不限推理句数）；
-# --edit-mode zoom 可用于裁剪放大消融；--text-ablation 可分离标签提示与编辑图收益）
+# --edit-mode zoom 可用于裁剪放大消融；--text-ablation 可分离标签提示与编辑图收益；
+# 默认 --batch-size 12（A800 80GB）；RTX 5090 32GB 等小显存卡可显式传 --batch-size 4）
 PYTHONPATH=src uv run --locked --extra gpu python -m rlmtc.eval.collab \
   --adapter outputs/full/full-cot-v2.1/grpo/checkpoint-50 \
-  --split chart_test --edit-mode overlay --max-new-tokens 1024 \
+  --split chart_test --edit-mode overlay --max-new-tokens 1024 --batch-size 12 \
   --text-ablation --out outputs/collab_v3/chart_test
 ```
 

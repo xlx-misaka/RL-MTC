@@ -15,9 +15,9 @@ from PIL import Image
 
 from rlmtc.config import (
     COLLAB_EDIT_MODES,
+    DEFAULT_COLLAB_BATCH_SIZE,
     DEFAULT_COLLAB_EDIT_MODE,
     DEFAULT_COLLAB_MAX_NEW_TOKENS,
-    DEFAULT_EVAL_BATCH_SIZE,
     PLANNER,
     READER,
 )
@@ -69,7 +69,7 @@ def plan_rows(
     data_dir: Path,
     generate: Any,
     dest: Any,
-    batch_size: int = DEFAULT_EVAL_BATCH_SIZE,
+    batch_size: int = DEFAULT_COLLAB_BATCH_SIZE,
 ):
     for start_idx in range(0, len(rows), batch_size):
         chunk = rows[start_idx : start_idx + batch_size]
@@ -232,7 +232,7 @@ def _run_group_chunk(
 
 
 def evaluate(args: Any, loader=load_generator) -> None:
-    batch_size = getattr(args, "batch_size", DEFAULT_EVAL_BATCH_SIZE)
+    batch_size = getattr(args, "batch_size", DEFAULT_COLLAB_BATCH_SIZE)
     if batch_size < 1:
         raise ValueError("--batch-size must be >= 1")
     edit_mode = getattr(args, "edit_mode", DEFAULT_COLLAB_EDIT_MODE)
@@ -343,7 +343,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True, help="Output directory")
     parser.add_argument("--image-tokens", type=int, default=os.getenv("IMAGE_MAX_TOKEN_NUM"))
     parser.add_argument("--max-new-tokens", type=int, default=DEFAULT_COLLAB_MAX_NEW_TOKENS)
-    parser.add_argument("--batch-size", type=int, default=DEFAULT_EVAL_BATCH_SIZE)
+    parser.add_argument("--batch-size", type=int, default=DEFAULT_COLLAB_BATCH_SIZE)
     parser.add_argument(
         "--edit-mode",
         choices=COLLAB_EDIT_MODES,

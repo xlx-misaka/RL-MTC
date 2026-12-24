@@ -59,7 +59,7 @@ PYTHONPATH=src uv run --locked --extra modal modal run --detach -m rlmtc.cloud.m
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `--batch-size`（评测/验证/协同） | `4` | 本地与 Modal 一致 |
+| `--batch-size`（评测/验证/协同） | `4`（`collab` 为 `12`） | `collab` 面向 A800 80GB 默认 `12`，32GB 显存可传 `--batch-size 4` |
 | `--limit`（`eval` / `collab`） | `0` | 全量评测（`0` 始终表示全量） |
 | `--limit`（`validate`） | `128` | 初筛 128 题，传 `--limit 0` 跑全量 813 题 |
 | `--max-new-tokens` | `512`（`collab` 为 `1024`） | 协同 8B 读数默认 1024 防长表截断 |
