@@ -42,7 +42,7 @@ SLIP_W = 1200
 SLIP_H = 840
 COL_X = [68, 118, 266, 526, 636, 712, 774, 902, 1132]
 COL_HEADERS = ["序号", "物料编码 (SKU)", "品名及规格型号", "批次号", "库位", "单位", "数量", "储运备注"]
-_MIN_TABLE_ROWS = 7
+_MIN_TABLE_ROWS = 8
 _REMARKS_DEFAULT = ("整箱直发", "标准托盘", "拆零复核", "先入先出", "防潮轻放", "常规堆码", "—")
 
 
@@ -461,9 +461,9 @@ def _render_slip(
             d.text((lx2 + 10, (ry1 + ry2) // 2), v, fill=ink_dark, font=f_meta, anchor="lm")
     d.rectangle((mx[0], my1, mx[-1], my3), outline=rule_outer, width=2)
 
-    # High-density 8-column black-ruled ERP form table
-    hy1, hy2 = 252, 296
-    row_h = 54
+    # High-density 8-column black-ruled ERP form table (8 rows fit cleanly above footer)
+    hy1, hy2 = 248, 288
+    row_h = 46
     d.rectangle((COL_X[0], hy1, COL_X[-1], hy2), fill=hdr_fill)
     hdrs = [*COL_HEADERS[:6], qty_header, COL_HEADERS[7]]
     for i, lbl in enumerate(hdrs):
@@ -530,11 +530,11 @@ def _render_slip(
             cell_patch = img.crop((COL_X[6] + 4, y1 + 4, COL_X[7] - 4, y2 - 4))
             pd = ImageDraw.Draw(cell_patch)
             pw, ph = cell_patch.size
-            pd.text((pw // 2, ph // 2), qty_str, fill=(116, 120, 126), font=f_qty, anchor="mm")
-            # Mild thermal-head dropout vertical streaks
-            for sx in (pw // 2 - 9, pw // 2 + 2, pw // 2 + 12):
-                pd.line((sx, 6, sx, ph - 6), fill=bg, width=1)
-            img.paste(cell_patch.filter(ImageFilter.GaussianBlur(radius=1.1)), (COL_X[6] + 4, y1 + 4))
+            pd.text((pw // 2, ph // 2), qty_str, fill=(136, 140, 146), font=f_qty, anchor="mm")
+            # Thermal print-head dropout vertical streaks for dramatic 2x zoom recovery
+            for sx in (pw // 2 - 12, pw // 2 - 3, pw // 2 + 6, pw // 2 + 13):
+                pd.line((sx, 4, sx, ph - 4), fill=bg, width=1)
+            img.paste(cell_patch.filter(ImageFilter.GaussianBlur(radius=1.35)), (COL_X[6] + 4, y1 + 4))
             d = ImageDraw.Draw(img)
         if is_miss:
             _draw_ink_smudge(img, qb)
@@ -550,7 +550,7 @@ def _render_slip(
 
     # Integrated table total row (合计)
     ty1 = hy2 + display_rows * row_h
-    ty2 = ty1 + 40
+    ty2 = ty1 + 38
     total_qty = sum(int(r["qty"]) for r in rows if type(r.get("qty")) is int)
     d.rectangle((COL_X[0], ty1, COL_X[-1], ty2), fill=hdr_fill, outline=rule_inner, width=1)
     d.line((COL_X[2], ty1, COL_X[2], ty2), fill=rule_inner, width=1)
@@ -571,7 +571,7 @@ def _render_slip(
     d.line((COL_X[0], ty1, COL_X[-1], ty1), fill=rule_outer, width=1)
 
     # Footer signatures with organic pen strokes & distressed rubber stamp
-    sig_y = 758
+    sig_y = 750
     d.text((68, sig_y), "发货复核：_______________", fill=ink_dark, font=f_meta, anchor="lm")
     d.text((342, sig_y), "承运签收：_______________", fill=ink_dark, font=f_meta, anchor="lm")
     d.text((616, sig_y), "收货验收：_______________", fill=ink_dark, font=f_meta, anchor="lm")
@@ -580,18 +580,23 @@ def _render_slip(
         _draw_hand_signature(img, 420, sig_y - 4, f"drv-{order_no}", blue=False)
         _draw_hand_signature(img, 694, sig_y - 4, f"rec-{order_no}", blue=True)
 
+    # Deterministic varied print timestamp & terminal ID per order
+    pt_h = 9 + (dh[6] % 3)
+    pt_m = (dh[7] % 55) + 4
+    pt_s = dh[8] % 60
+    term_no = 1 + (dh[9] % 7)
     d = ImageDraw.Draw(img)
     d.text(
-        (68, 796),
-        "打印时间：2026-12-24 09:42:18   ·   打印终端：WMS-PRT-HZ04   ·   本单涂改无效，数量或单号异常须留存原单并报主管复核",
+        (68, 792),
+        f"打印时间：2026-12-24 {pt_h:02d}:{pt_m:02d}:{pt_s:02d}   ·   打印终端：WMS-PRT-HZ{term_no:02d}   ·   本单涂改无效，数量或单号异常须留存原单并报主管复核",
         fill=ink_muted,
         font=f_foot,
         anchor="lm",
     )
     _draw_footer_stamp(
         img,
-        1044,
-        772,
+        1048,
+        766,
         "华东智慧仓配中心",
         "出库复核章" if is_out else "收货验收章",
         f"{doc_kind}-{order_no}",
@@ -741,12 +746,56 @@ def _make_item_detail(
             {"role": "工具执行", "color": "teal", "text": "后端按可信坐标裁剪双侧表头条码与调拨单号区域。"},
             {"role": "独立盲审", "color": "blue", "text": f"零锚定原样字符串核对：{order_out} ≠ {order_rec}，reconcile() 拦截并暂停本批次。"},
         ]
+        import json as _json
+
         stream = [
-            {"agent": "8b", "role": "视觉解析专家", "model": "Qwen3-VL-8B-Instruct", "stage": 1, "latency": "0.52s", "title": "读取双单表头与单号", "body": "提取调拨单号并严格保留前导零。", "kv": [["出库单号", str(order_out)], ["实收单号", str(order_rec)]]},
-            {"agent": "rule", "role": "规则对账引擎", "model": "totals()", "stage": 2, "latency": "0.01s", "title": "单号不一致，触发批次熔断", "body": "明细数量虽相同，但单号末两位颠倒，按分流规范立即路由至规划器取证并暂停自动放行。", "kv": [["校验策略", "原样字符串"], ["分流决定", "暂停本批次"]]},
-            {"agent": "4b", "role": "视觉取证规划器", "model": "Qwen3-VL-4B · GRPO-50", "stage": 3, "latency": "0.31s", "title": f"请求 {tool}", "body": planner_thought, "tool": call, "kv": [["工具", tool], ["协议校验", "✓ 可信坐标"]]},
-            {"agent": "8b", "role": "独立盲审专家", "model": "Qwen3-VL-8B-Instruct", "stage": 4, "latency": "0.49s", "title": "零锚定复核单号", "body": f"不接收初读数字，仅据双侧表头高清图确认：{order_out} ≠ {order_rec}。", "badge": "零锚定隔离盲审", "kv": [["复核出库", str(order_out)], ["复核实收", str(order_rec)]]},
-            {"agent": "rule", "role": "确定性终审引擎", "model": "reconcile()", "stage": 5, "latency": "0.01s", "title": "差异拦截 · 暂停批次", "body": reason, "verdict": "mismatch", "kv": [["双模型交叉核验", "✓ 结论一致"], ["最终处置", "mismatch"]]},
+            {
+                "agent": "8b", "role": "视觉解析专家", "model": "Qwen3-VL-8B-Instruct", "stage": 1, "latency": "0.52s",
+                "title": "读取双单表头与条码单号", "body": "严格按原样字符串提取调拨单号并保留前导零。",
+                "kv": [["出库单号", str(order_out)], ["实收单号", str(order_rec)]],
+                "handoff": "表头单号 → totals()",
+                "detail_label": "查看表头提取 JSON",
+                "detail_code": _json.dumps({"outbound_order_no": order_out, "received_order_no": order_rec, "preserve_leading_zeros": True}, ensure_ascii=False, indent=2),
+            },
+            {
+                "agent": "rule", "role": "规则对账引擎", "model": "totals()", "stage": 2, "latency": "0.01s",
+                "title": "单号不一致，触发批次熔断", "body": "明细数量虽相同，但单号末两位颠倒，按分流规范立即路由至规划器取证并暂停自动放行。",
+                "kv": [["校验策略", "原样字符串"], ["分流决定", "暂停本批次"]],
+                "checks": [{"ok": False, "text": "单号精确一致"}, {"ok": True, "text": "明细件数核齐"}],
+                "handoff": "批次异常工单 → 4B 规划",
+                "detail_label": "查看分流规则判定",
+                "detail_code": _json.dumps({"rule": "order_no_exact_match", "expected": order_out, "actual": order_rec, "route": "crop_order_no"}, ensure_ascii=False, indent=2),
+            },
+            {
+                "agent": "4b", "role": "视觉取证规划器", "model": "Qwen3-VL-4B · GRPO-50", "stage": 3, "latency": "0.31s",
+                "title": f"请求 {tool}", "body": f"选中表头条码与单号区域，执行 {tool}。",
+                "thought": planner_thought,
+                "tool": call,
+                "kv": [["工具", tool], ["目标框", ", ".join(call["ids"])]],
+                "checks": [{"ok": True, "text": "可信坐标白名单"}, {"ok": True, "text": "双侧同步裁剪"}],
+                "handoff": "双侧单号证据图 → 8B 盲审",
+                "detail_label": "查看工具调用报文",
+                "detail_code": _json.dumps(call, ensure_ascii=False, indent=2),
+            },
+            {
+                "agent": "8b", "role": "独立盲审专家", "model": "Qwen3-VL-8B-Instruct", "stage": 4, "latency": "0.49s",
+                "title": "零锚定复核单号", "body": f"不接收初读数字，仅据双侧表头高清图确认：{order_out} ≠ {order_rec}。",
+                "thought": f"逐位比对条码下方字符：出库末三位 {str(order_out)[-3:]}，实收末三位 {str(order_rec)[-3:]}，确认为末位颠倒。",
+                "badge": "零锚定隔离盲审",
+                "kv": [["复核出库", str(order_out)], ["复核实收", str(order_rec)]],
+                "handoff": "独立复核 JSON → reconcile()",
+                "detail_label": "查看盲审隔离 Prompt",
+                "detail_code": bp,
+            },
+            {
+                "agent": "rule", "role": "确定性终审引擎", "model": "reconcile()", "stage": 5, "latency": "0.01s",
+                "title": "差异拦截 · 暂停批次", "body": reason, "verdict": "mismatch",
+                "kv": [["双模型交叉核验", "✓ 结论一致"], ["最终处置", "mismatch"]],
+                "checks": [{"ok": True, "text": "双模型交叉一致"}, {"ok": False, "text": "批次自动放行"}],
+                "handoff": "归档至核单台账",
+                "detail_label": "查看终审裁决 JSON",
+                "detail_code": _json.dumps(ver, ensure_ascii=False, indent=2),
+            },
         ]
         return _ItemAuditDetail("transfer_order_no", "transfer_order_no", item_name, None, None, None, None, "mismatch", "单号冲突", "diff", anomaly, tool, call, pre, aud, bp, ver, reason, steps, stream, sample_query)
 
@@ -781,12 +830,71 @@ def _make_item_detail(
         {"role": "工具执行", "color": "teal", "text": tool_desc},
         {"role": "独立盲审", "color": "blue", "text": s4},
     ]
+    import json as _json
+
+    planner_gates = [{"ok": True, "text": "可信坐标白名单"}]
+    if tool == "zoom_qty_cell":
+        planner_gates.append({"ok": True, "text": "首框绑定表头 (2×)"})
+    elif tool == "collect_multi_rows":
+        planner_gates.append({"ok": True, "text": "同 SKU 全量选齐"})
+    else:
+        planner_gates.append({"ok": True, "text": "完整行上下文"})
+
+    verdict_gates = [
+        {"ok": True, "text": "双模型交叉一致"},
+        {"ok": status != "manual_review", "text": "行合计守恒" if status != "manual_review" else "零脑补置 null"},
+    ]
+    if status == "consistent":
+        verdict_gates.append({"ok": True, "text": "自动放行"})
+
     stream = [
-        {"agent": "8b", "role": "视觉解析专家", "model": "Qwen3-VL-8B-Instruct", "stage": 1, "latency": "0.61s", "title": f"逐行提取 {sku}", "body": "保留规格与库位，不自行合并或猜数。", "kv": [["出库读数", f"{'+'.join(map(str, out_rows))} = {out_total}"], ["实收读数", "null (待确认)" if rec_total is None else f"{'+'.join(map(str, rec_rows))} = {rec_total}"]]},
-        {"agent": "rule", "role": "规则对账引擎", "model": "totals()", "stage": 2, "latency": "0.01s", "title": f"分流结果：{badge}", "body": f"按 (sku_code, spec) 精确分组求和，触发类型：{anomaly}。", "kv": [["差额(收−出)", "待核" if rec_total is None else str(rec_total - out_total)], ["路由", "路由至规划器取证" if status != "consistent" else "抽检核清"]]},
-        {"agent": "4b", "role": "视觉取证规划器", "model": "Qwen3-VL-4B · GRPO-50", "stage": 3, "latency": "0.38s", "title": f"调用 {tool}", "body": planner_thought, "tool": call, "kv": [["工具", tool], ["执行策略", "2× 放大" if tool == "zoom_qty_cell" else "原比例裁剪"]]},
-        {"agent": "8b", "role": "独立盲审专家", "model": "Qwen3-VL-8B-Instruct", "stage": 4, "latency": "0.54s", "title": "基于局部证据图独立复核", "body": s4, "badge": "零锚定隔离盲审", "kv": [["盲审出库", str(out_rows)], ["盲审实收", str(rec_rows)]]},
-        {"agent": "rule", "role": "确定性终审引擎", "model": "reconcile()", "stage": 5, "latency": "0.01s", "title": final_title, "body": reason, "verdict": status, "kv": [["双模型交叉核验", "✓ 严格一致"], ["行合计校验", "✓ 通过" if status != "manual_review" else "⚠ 置 null 兜底"]]},
+        {
+            "agent": "8b", "role": "视觉解析专家", "model": "Qwen3-VL-8B-Instruct", "stage": 1, "latency": "0.61s",
+            "title": f"逐行提取 {sku}", "body": "保留完整规格、批次与库位，不自行合并或猜数。",
+            "kv": [["出库读数", f"{'+'.join(map(str, out_rows))} = {out_total}"], ["实收读数", "null (待确认)" if rec_total is None else f"{'+'.join(map(str, rec_rows))} = {rec_total}"]],
+            "handoff": "结构化明细 → totals()",
+            "detail_label": "查看初读结构化 JSON",
+            "detail_code": _json.dumps(pre, ensure_ascii=False, indent=2),
+        },
+        {
+            "agent": "rule", "role": "规则对账引擎", "model": "totals()", "stage": 2, "latency": "0.01s",
+            "title": f"分流结果：{badge}", "body": f"按 (sku_code, spec) 精确分组求和，触发类型：{anomaly}。",
+            "kv": [["差额(收−出)", "待核" if rec_total is None else str(rec_total - out_total)], ["路由", "路由至规划器取证" if status != "consistent" else "抽检核清"]],
+            "checks": [{"ok": True, "text": "规格隔离键"}, {"ok": status == "consistent", "text": "账实相符" if status == "consistent" else f"触发 {anomaly}"}],
+            "handoff": "异常工单 → 4B 规划" if status != "consistent" else "抽检请求 → 4B 规划",
+            "detail_label": "查看分组求和快照",
+            "detail_code": _json.dumps({"target": sku, "outbound_rows": out_rows, "received_rows": rec_rows, "anomaly": anomaly, "route_status": status}, ensure_ascii=False, indent=2),
+        },
+        {
+            "agent": "4b", "role": "视觉取证规划器", "model": "Qwen3-VL-4B · GRPO-50", "stage": 3, "latency": "0.38s",
+            "title": f"调用 {tool}", "body": tool_desc,
+            "thought": planner_thought,
+            "tool": call,
+            "kv": [["工具", tool], ["执行策略", "2× 放大" if tool == "zoom_qty_cell" else "原比例裁剪"]],
+            "checks": planner_gates,
+            "handoff": "局部证据图 → 8B 盲审",
+            "detail_label": "查看工具调用报文",
+            "detail_code": _json.dumps(call, ensure_ascii=False, indent=2),
+        },
+        {
+            "agent": "8b", "role": "独立盲审专家", "model": "Qwen3-VL-8B-Instruct", "stage": 4, "latency": "0.54s",
+            "title": "基于局部证据图独立复核", "body": s4,
+            "thought": f"盲审隔离验证完成：仅依据局部证据图重新读数（出库 {out_rows} / 实收 {rec_rows}），与初读结果零锚定交叉核对。",
+            "badge": "零锚定隔离盲审",
+            "kv": [["盲审出库", str(out_rows)], ["盲审实收", str(rec_rows)]],
+            "handoff": "盲审结论 → reconcile()",
+            "detail_label": "查看盲审隔离 Prompt",
+            "detail_code": bp,
+        },
+        {
+            "agent": "rule", "role": "确定性终审引擎", "model": "reconcile()", "stage": 5, "latency": "0.01s",
+            "title": final_title, "body": reason, "verdict": status,
+            "kv": [["双模型交叉核验", "✓ 严格一致"], ["最终判定", status]],
+            "checks": verdict_gates,
+            "handoff": "归档至核单台账",
+            "detail_label": "查看终审裁决 JSON",
+            "detail_code": _json.dumps({"audit": aud, "verdict": ver}, ensure_ascii=False, indent=2),
+        },
     ]
     return _ItemAuditDetail(sku, sku, item_name, spec, out_total, rec_total, None if rec_total is None else rec_total - out_total, status, badge, bucket, anomaly, tool, call, pre, aud, bp, ver, reason, steps, stream, sample_query)
 
@@ -794,152 +902,208 @@ def _make_item_detail(
 def _create_samples() -> list[_WarehouseSample]:
     samples: list[_WarehouseSample] = []
 
-    # 01 综合差异
+    # 01 综合差异（7 行高密度 + 同编码 M/L/XL 规格混淆干扰项）
     out_r1 = [
         {"row_index": 1, "sku_code": "SOCK-BLK-M", "item_name": "黑色运动袜", "spec": "M", "bin": "A-01", "unit": "双", "qty": 48},
         {"row_index": 2, "sku_code": "SOCK-WHT-L", "item_name": "白色运动袜", "spec": "L", "bin": "A-02", "unit": "双", "qty": 30},
         {"row_index": 3, "sku_code": "SOCK-GRY-M", "item_name": "灰色运动袜", "spec": "M", "bin": "A-04", "unit": "双", "qty": 12},
-        {"row_index": 4, "sku_code": "SOCK-BLU-L", "item_name": "蓝色运动袜", "spec": "L", "bin": "B-01", "unit": "双", "qty": 24},
-        {"row_index": 5, "sku_code": "SOCK-BLK-L", "item_name": "黑色运动袜", "spec": "L", "bin": "B-03", "unit": "双", "qty": 20},
+        {"row_index": 4, "sku_code": "SOCK-BLK-XL", "item_name": "黑色运动袜", "spec": "XL", "bin": "A-06", "unit": "双", "qty": 48},
+        {"row_index": 5, "sku_code": "SOCK-BLU-L", "item_name": "蓝色运动袜", "spec": "L", "bin": "B-01", "unit": "双", "qty": 24},
+        {"row_index": 6, "sku_code": "SOCK-WHT-M", "item_name": "白色运动袜", "spec": "M", "bin": "B-02", "unit": "双", "qty": 36},
+        {"row_index": 7, "sku_code": "SOCK-BLK-L", "item_name": "黑色运动袜", "spec": "L", "bin": "B-03", "unit": "双", "qty": 20},
     ]
     rec_r1 = [
         {"row_index": 1, "sku_code": "SOCK-BLK-L", "item_name": "黑色运动袜", "spec": "L", "bin": "B-03", "unit": "双", "qty": 20},
-        {"row_index": 2, "sku_code": "SOCK-BLU-L", "item_name": "蓝色运动袜", "spec": "L", "bin": "B-01", "unit": "双", "qty": 26},
-        {"row_index": 3, "sku_code": "SOCK-GRY-M", "item_name": "灰色运动袜", "spec": "M", "bin": "A-04", "unit": "双", "qty": None, "issue": "blurry"},
-        {"row_index": 4, "sku_code": "SOCK-WHT-L", "item_name": "白色运动袜", "spec": "L", "bin": "A-02", "unit": "双", "qty": 30},
-        {"row_index": 5, "sku_code": "SOCK-BLK-M", "item_name": "黑色运动袜", "spec": "M", "bin": "A-01", "unit": "双", "qty": 46},
+        {"row_index": 2, "sku_code": "SOCK-WHT-M", "item_name": "白色运动袜", "spec": "M", "bin": "B-02", "unit": "双", "qty": 36},
+        {"row_index": 3, "sku_code": "SOCK-BLU-L", "item_name": "蓝色运动袜", "spec": "L", "bin": "B-01", "unit": "双", "qty": 26},
+        {"row_index": 4, "sku_code": "SOCK-GRY-M", "item_name": "灰色运动袜", "spec": "M", "bin": "A-04", "unit": "双", "qty": None, "issue": "blurry"},
+        {"row_index": 5, "sku_code": "SOCK-BLK-XL", "item_name": "黑色运动袜", "spec": "XL", "bin": "A-06", "unit": "双", "qty": 48},
+        {"row_index": 6, "sku_code": "SOCK-WHT-L", "item_name": "白色运动袜", "spec": "L", "bin": "A-02", "unit": "双", "qty": 30},
+        {"row_index": 7, "sku_code": "SOCK-BLK-M", "item_name": "黑色运动袜", "spec": "M", "bin": "A-01", "unit": "双", "qty": 46},
     ]
-    oi1, ol1 = _render_slip(doc_kind="outbound", title="华东智慧仓配 · 调拨出库单", subtitle_en="EAST-CHINA SMART FULFILLMENT · OUTBOUND TRANSFER SLIP", warehouse_from="华东智慧总仓", warehouse_to="杭州城西分仓", order_no="TR-00261224-001", doc_date="2026-12-24", operator="林志远", rows=out_r1)
-    ri1, rl1 = _render_slip(doc_kind="received", title="杭州城西分仓 · 实收验收单", subtitle_en="EAST-CHINA SMART FULFILLMENT · GOODS RECEIPT VERIFICATION", warehouse_from="华东智慧总仓", warehouse_to="杭州城西分仓", order_no="TR-00261224-001", doc_date="2026-12-24", operator="陈晓敏", rows=rec_r1, missing_rows={3})
+    oi1, ol1 = _render_slip(doc_kind="outbound", title="华东智慧仓配 · 调拨出库单", subtitle_en="EAST-CHINA SMART FULFILLMENT · OUTBOUND TRANSFER SLIP", warehouse_from="华东智慧总仓", warehouse_to="杭州城西电商仓", order_no="TR-00261224-001", doc_date="2026-12-24", operator="林志远", rows=out_r1)
+    ri1, rl1 = _render_slip(doc_kind="received", title="杭州城西电商仓 · 实收验收单", subtitle_en="EAST-CHINA SMART FULFILLMENT · GOODS RECEIPT VERIFICATION", warehouse_from="华东智慧总仓", warehouse_to="杭州城西电商仓", order_no="TR-00261224-001", doc_date="2026-12-24", operator="陈晓敏", rows=rec_r1, missing_rows={4})
     cands1 = {
-        "Q_BLK_M": {"label": "SOCK-BLK-M 数量格(2×)", "target": "SOCK-BLK-M", "tool": "zoom_qty_cell", "outbound": [ol1["header_qty_box"], ol1["qty_boxes"][1]], "received": [rl1["header_qty_box"], rl1["qty_boxes"][5]]},
-        "R_BLK_M": {"label": "SOCK-BLK-M 整行", "target": "SOCK-BLK-M", "tool": "crop_sku_rows", "outbound": [ol1["row_boxes"][1]], "received": [rl1["row_boxes"][5]]},
-        "R_WHT_L": {"label": "SOCK-WHT-L 整行", "target": "SOCK-WHT-L", "tool": "crop_sku_rows", "outbound": [ol1["row_boxes"][2]], "received": [rl1["row_boxes"][4]]},
-        "R_GRY_M": {"label": "SOCK-GRY-M 整行(污损)", "target": "SOCK-GRY-M", "tool": "crop_sku_rows", "outbound": [ol1["row_boxes"][3]], "received": [rl1["row_boxes"][3]]},
-        "R_BLU_L": {"label": "SOCK-BLU-L 整行", "target": "SOCK-BLU-L", "tool": "crop_sku_rows", "outbound": [ol1["row_boxes"][4]], "received": [rl1["row_boxes"][2]]},
-        "R_BLK_L": {"label": "SOCK-BLK-L 整行", "target": "SOCK-BLK-L", "tool": "crop_sku_rows", "outbound": [ol1["row_boxes"][5]], "received": [rl1["row_boxes"][1]]},
+        "Q_BLK_M": {"label": "SOCK-BLK-M 数量格(2×)", "target": "SOCK-BLK-M", "tool": "zoom_qty_cell", "outbound": [ol1["header_qty_box"], ol1["qty_boxes"][1]], "received": [rl1["header_qty_box"], rl1["qty_boxes"][7]]},
+        "R_BLK_M": {"label": "SOCK-BLK-M 整行", "target": "SOCK-BLK-M", "tool": "crop_sku_rows", "outbound": [ol1["row_boxes"][1]], "received": [rl1["row_boxes"][7]]},
+        "R_WHT_L": {"label": "SOCK-WHT-L 整行", "target": "SOCK-WHT-L", "tool": "crop_sku_rows", "outbound": [ol1["row_boxes"][2]], "received": [rl1["row_boxes"][6]]},
+        "R_GRY_M": {"label": "SOCK-GRY-M 整行(污损)", "target": "SOCK-GRY-M", "tool": "crop_sku_rows", "outbound": [ol1["row_boxes"][3]], "received": [rl1["row_boxes"][4]]},
+        "R_BLK_XL": {"label": "SOCK-BLK-XL 整行(干扰)", "target": "SOCK-BLK-XL", "tool": "crop_sku_rows", "outbound": [ol1["row_boxes"][4]], "received": [rl1["row_boxes"][5]]},
+        "R_BLU_L": {"label": "SOCK-BLU-L 整行", "target": "SOCK-BLU-L", "tool": "crop_sku_rows", "outbound": [ol1["row_boxes"][5]], "received": [rl1["row_boxes"][3]]},
+        "R_WHT_M": {"label": "SOCK-WHT-M 整行(干扰)", "target": "SOCK-WHT-M", "tool": "crop_sku_rows", "outbound": [ol1["row_boxes"][6]], "received": [rl1["row_boxes"][2]]},
+        "R_BLK_L": {"label": "SOCK-BLK-L 整行", "target": "SOCK-BLK-L", "tool": "crop_sku_rows", "outbound": [ol1["row_boxes"][7]], "received": [rl1["row_boxes"][1]]},
     }
     items1 = [
-        _make_item_detail(sku="SOCK-BLK-M", item_name="黑色运动袜", spec="M", out_rows=[48], rec_rows=[46], anomaly="数量差异", tool="zoom_qty_cell", call={"tool": "zoom_qty_cell", "ids": ["Q_BLK_M"]}, reason="跨行对齐核清：出库第 1 行 48 双，实收第 5 行 46 双，少收 2 件。", sample_query="SOCK-BLK-M 为什么少了 2 件?", planner_thought="检测到同编码含 M/L 双规格且两单行序颠倒，选择 zoom_qty_cell 带表头 2× 放大避免串读。"),
-        _make_item_detail(sku="SOCK-WHT-L", item_name="白色运动袜", spec="L", out_rows=[30], rec_rows=[30], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_WHT_L"]}, reason="跨行序匹配核对一致：双方均为 30 双。", sample_query="SOCK-WHT-L 数量一致吗?", planner_thought="裁剪双侧完整商品行做快速对齐核查。"),
-        _make_item_detail(sku="SOCK-GRY-M", item_name="灰色运动袜", spec="M", out_rows=[12], rec_rows=[None], anomaly="缺值遮挡", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_GRY_M"]}, reason="实收数量栏被墨迹污损无法 100% 辨认，零脑补置 null 并保留双侧局部图交人工复核。", sample_query="SOCK-GRY-M 的实收数量能确认吗?", planner_thought="初读标明 issue='blurry'，请求整行裁剪保留上下文供盲审确认是否可辨认，严禁猜测。"),
+        _make_item_detail(sku="SOCK-BLK-M", item_name="黑色运动袜", spec="M", out_rows=[48], rec_rows=[46], anomaly="数量差异", tool="zoom_qty_cell", call={"tool": "zoom_qty_cell", "ids": ["Q_BLK_M"]}, reason="跨 7 行倒序对齐并排除同值干扰项 SOCK-BLK-XL(48)：出库第 1 行 48 双，实收第 7 行 46 双，少收 2 件。", sample_query="SOCK-BLK-M 为什么少了 2 件?", planner_thought="单内同时存在同款 M/L/XL（XL 恰好也为 48）且行序完全倒置，调用 zoom_qty_cell 带表头 2× 放大避免串读。"),
+        _make_item_detail(sku="SOCK-WHT-L", item_name="白色运动袜", spec="L", out_rows=[30], rec_rows=[30], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_WHT_L"]}, reason="与同款 M 码隔离，跨行序匹配一致：双方均为 30 双。", sample_query="SOCK-WHT-L 数量一致吗?", planner_thought="裁剪双侧完整商品行确认规格列为 L 码。"),
+        _make_item_detail(sku="SOCK-GRY-M", item_name="灰色运动袜", spec="M", out_rows=[12], rec_rows=[None], anomaly="缺值遮挡", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_GRY_M"]}, reason="实收数量栏被炭黑墨渍完全涂抹无法辨认，零脑补置 null 并保留双侧局部图交人工复核。", sample_query="SOCK-GRY-M 的实收数量能确认吗?", planner_thought="初读标明 issue='blurry'，请求整行裁剪保留上下文供盲审确认是否可辨认，严禁猜测。"),
+        _make_item_detail(sku="SOCK-BLK-XL", item_name="黑色运动袜", spec="XL", out_rows=[48], rec_rows=[48], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BLK_XL"]}, reason="与 SOCK-BLK-M(48→46) 严格隔离，XL 码账实相符均为 48 双。", sample_query="SOCK-BLK-XL 和 M 码混淆了吗?", planner_thought="同款 XL 数量恰与 M 码出库相等，裁剪整行复核零混淆。"),
         _make_item_detail(sku="SOCK-BLU-L", item_name="蓝色运动袜", spec="L", out_rows=[24], rec_rows=[26], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BLU_L"]}, reason="裁剪双侧行核清：出库 24 双，实收 26 双，多收 2 件。", sample_query="SOCK-BLU-L 实收多了几件?", planner_thought="请求 crop_sku_rows 精确核验实收多发数量，防止漏记入账。"),
-        _make_item_detail(sku="SOCK-BLK-L", item_name="黑色运动袜", spec="L", out_rows=[20], rec_rows=[20], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BLK_L"]}, reason="与 M 码严格隔离核对：L 码双方均为 20 双。", sample_query="SOCK-BLK-L 与 M 码区分开了吗?", planner_thought="裁剪整行确认规格列为 L 码，避免与 M 码混淆。"),
+        _make_item_detail(sku="SOCK-WHT-M", item_name="白色运动袜", spec="M", out_rows=[36], rec_rows=[36], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_WHT_M"]}, reason="与 L 码隔离核验一致：双方均为 36 双。", sample_query="SOCK-WHT-M 一致吗?", planner_thought="整行复核规格列为 M 码且数值一致。"),
+        _make_item_detail(sku="SOCK-BLK-L", item_name="黑色运动袜", spec="L", out_rows=[20], rec_rows=[20], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BLK_L"]}, reason="与 M/XL 码严格隔离核对：L 码双方均为 20 双。", sample_query="SOCK-BLK-L 与 M 码区分开了吗?", planner_thought="裁剪整行确认规格列为 L 码，避免与 M/XL 混淆。"),
     ]
-    samples.append(_WarehouseSample("01", "TR-00261224-001 · 杭州城西分仓", "华东智慧总仓 → 杭州城西分仓 · 2026-12-24 · 5 项明细待核验", "TR-00261224-001", "TR-00261224-001", False, oi1, ri1, ol1, rl1, _doc_from_rows("outbound", "TR-00261224-001", out_r1), _doc_from_rows("received", "TR-00261224-001", rec_r1), cands1, items1, "SOCK-BLK-M", "SOCK-BLU-L 实收多了几件?", {"extract": 1.42, "rules": 0.01, "plan_crop": 0.68, "audit": 1.15}))
+    samples.append(_WarehouseSample("01", "TR-00261224-001 · 杭州城西电商仓", "华东智慧总仓 → 杭州城西电商仓 · 2026-12-24 · 7 项明细待核验", "TR-00261224-001", "TR-00261224-001", False, oi1, ri1, ol1, rl1, _doc_from_rows("outbound", "TR-00261224-001", out_r1), _doc_from_rows("received", "TR-00261224-001", rec_r1), cands1, items1, "SOCK-BLK-M", "SOCK-BLU-L 实收多了几件?", {"extract": 1.42, "rules": 0.01, "plan_crop": 0.68, "audit": 1.15}))
 
-    # 02 少收差异 (thermal blur + zoom_qty_cell)
+    # 02 少收差异（7 行 + 相邻同值干扰项 SKU-1042-S=42 + 热敏断针淡字）
     out_r2 = [
         {"row_index": 1, "sku_code": "SKU-1011", "item_name": "矿泉水 550ml×24", "spec": "箱", "bin": "A-01", "unit": "箱", "qty": 30},
-        {"row_index": 2, "sku_code": "SKU-1042-M", "item_name": "无糖乌龙茶", "spec": "M", "bin": "A-08", "unit": "箱", "qty": 48},
-        {"row_index": 3, "sku_code": "SKU-1042-L", "item_name": "无糖乌龙茶", "spec": "L", "bin": "A-09", "unit": "箱", "qty": 20},
-        {"row_index": 4, "sku_code": "SKU-1078", "item_name": "原味苏打水", "spec": "箱", "bin": "B-02", "unit": "箱", "qty": 16},
+        {"row_index": 2, "sku_code": "SKU-1042-S", "item_name": "无糖乌龙茶", "spec": "S", "bin": "A-07", "unit": "箱", "qty": 42},
+        {"row_index": 3, "sku_code": "SKU-1042-M", "item_name": "无糖乌龙茶", "spec": "M", "bin": "A-08", "unit": "箱", "qty": 48},
+        {"row_index": 4, "sku_code": "SKU-1042-L", "item_name": "无糖乌龙茶", "spec": "L", "bin": "A-09", "unit": "箱", "qty": 20},
+        {"row_index": 5, "sku_code": "SKU-1055", "item_name": "电解质水 500ml×24", "spec": "箱", "bin": "B-01", "unit": "箱", "qty": 35},
+        {"row_index": 6, "sku_code": "SKU-1078", "item_name": "原味苏打水", "spec": "箱", "bin": "B-02", "unit": "箱", "qty": 16},
+        {"row_index": 7, "sku_code": "SKU-1091", "item_name": "气泡苏打水 330ml×24", "spec": "箱", "bin": "B-04", "unit": "箱", "qty": 24},
     ]
     rec_r2 = [
         {"row_index": 1, "sku_code": "SKU-1011", "item_name": "矿泉水 550ml×24", "spec": "箱", "bin": "A-01", "unit": "箱", "qty": 30},
-        {"row_index": 2, "sku_code": "SKU-1042-M", "item_name": "无糖乌龙茶", "spec": "M", "bin": "A-08", "unit": "箱", "qty": 42},
-        {"row_index": 3, "sku_code": "SKU-1042-L", "item_name": "无糖乌龙茶", "spec": "L", "bin": "A-09", "unit": "箱", "qty": 20},
-        {"row_index": 4, "sku_code": "SKU-1078", "item_name": "原味苏打水", "spec": "箱", "bin": "B-02", "unit": "箱", "qty": 16},
+        {"row_index": 2, "sku_code": "SKU-1042-S", "item_name": "无糖乌龙茶", "spec": "S", "bin": "A-07", "unit": "箱", "qty": 42},
+        {"row_index": 3, "sku_code": "SKU-1042-M", "item_name": "无糖乌龙茶", "spec": "M", "bin": "A-08", "unit": "箱", "qty": 42},
+        {"row_index": 4, "sku_code": "SKU-1042-L", "item_name": "无糖乌龙茶", "spec": "L", "bin": "A-09", "unit": "箱", "qty": 20},
+        {"row_index": 5, "sku_code": "SKU-1055", "item_name": "电解质水 500ml×24", "spec": "箱", "bin": "B-01", "unit": "箱", "qty": 35},
+        {"row_index": 6, "sku_code": "SKU-1078", "item_name": "原味苏打水", "spec": "箱", "bin": "B-02", "unit": "箱", "qty": 16},
+        {"row_index": 7, "sku_code": "SKU-1091", "item_name": "气泡苏打水 330ml×24", "spec": "箱", "bin": "B-04", "unit": "箱", "qty": 24},
     ]
-    oi2, ol2 = _render_slip(doc_kind="outbound", title="华东智慧仓配 · 调拨出库单", subtitle_en="EAST-CHINA SMART FULFILLMENT · OUTBOUND TRANSFER SLIP", warehouse_from="华东智慧总仓", warehouse_to="杭州西湖分仓", order_no="TR-00261224-002", doc_date="2026-12-24", operator="周明轩", rows=out_r2)
-    ri2, rl2 = _render_slip(doc_kind="received", title="杭州西湖分仓 · 实收验收单", subtitle_en="EAST-CHINA SMART FULFILLMENT · GOODS RECEIPT VERIFICATION", warehouse_from="华东智慧总仓", warehouse_to="杭州西湖分仓", order_no="TR-00261224-002", doc_date="2026-12-24", operator="张雨晴", rows=rec_r2, blur_rows={2})
+    oi2, ol2 = _render_slip(doc_kind="outbound", title="华东智慧仓配 · 调拨出库单", subtitle_en="EAST-CHINA SMART FULFILLMENT · OUTBOUND TRANSFER SLIP", warehouse_from="华东智慧总仓", warehouse_to="杭州西湖商超仓", order_no="TR-00261224-002", doc_date="2026-12-24", operator="周明轩", rows=out_r2)
+    ri2, rl2 = _render_slip(doc_kind="received", title="杭州西湖商超仓 · 实收验收单", subtitle_en="EAST-CHINA SMART FULFILLMENT · GOODS RECEIPT VERIFICATION", warehouse_from="华东智慧总仓", warehouse_to="杭州西湖商超仓", order_no="TR-00261224-002", doc_date="2026-12-24", operator="张雨晴", rows=rec_r2, blur_rows={3})
     cands2 = {
-        "Q_1042M": {"label": "SKU-1042-M 数量格(2×)", "target": "SKU-1042-M", "tool": "zoom_qty_cell", "outbound": [ol2["header_qty_box"], ol2["qty_boxes"][2]], "received": [rl2["header_qty_box"], rl2["qty_boxes"][2]]},
+        "Q_1042M": {"label": "SKU-1042-M 数量格(2×)", "target": "SKU-1042-M", "tool": "zoom_qty_cell", "outbound": [ol2["header_qty_box"], ol2["qty_boxes"][3]], "received": [rl2["header_qty_box"], rl2["qty_boxes"][3]]},
         "R_1011": {"label": "SKU-1011 整行", "target": "SKU-1011", "tool": "crop_sku_rows", "outbound": [ol2["row_boxes"][1]], "received": [rl2["row_boxes"][1]]},
-        "R_1042L": {"label": "SKU-1042-L 整行", "target": "SKU-1042-L", "tool": "crop_sku_rows", "outbound": [ol2["row_boxes"][3]], "received": [rl2["row_boxes"][3]]},
-        "R_1078": {"label": "SKU-1078 整行", "target": "SKU-1078", "tool": "crop_sku_rows", "outbound": [ol2["row_boxes"][4]], "received": [rl2["row_boxes"][4]]},
+        "R_1042S": {"label": "SKU-1042-S 整行(邻行)", "target": "SKU-1042-S", "tool": "crop_sku_rows", "outbound": [ol2["row_boxes"][2]], "received": [rl2["row_boxes"][2]]},
+        "R_1042L": {"label": "SKU-1042-L 整行", "target": "SKU-1042-L", "tool": "crop_sku_rows", "outbound": [ol2["row_boxes"][4]], "received": [rl2["row_boxes"][4]]},
+        "R_1055": {"label": "SKU-1055 整行", "target": "SKU-1055", "tool": "crop_sku_rows", "outbound": [ol2["row_boxes"][5]], "received": [rl2["row_boxes"][5]]},
+        "R_1078": {"label": "SKU-1078 整行", "target": "SKU-1078", "tool": "crop_sku_rows", "outbound": [ol2["row_boxes"][6]], "received": [rl2["row_boxes"][6]]},
+        "R_1091": {"label": "SKU-1091 整行", "target": "SKU-1091", "tool": "crop_sku_rows", "outbound": [ol2["row_boxes"][7]], "received": [rl2["row_boxes"][7]]},
     }
     items2 = [
         _make_item_detail(sku="SKU-1011", item_name="矿泉水 550ml×24", spec="箱", out_rows=[30], rec_rows=[30], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_1011"]}, reason="双方均为 30 箱，核对一致。", sample_query="SKU-1011 数量对吗?", planner_thought="裁剪整行复核无异常。"),
-        _make_item_detail(sku="SKU-1042-M", item_name="无糖乌龙茶", spec="M", out_rows=[48], rec_rows=[42], anomaly="数量差异", tool="zoom_qty_cell", call={"tool": "zoom_qty_cell", "ids": ["Q_1042M"]}, reason="实收数字热敏偏淡，2× 放大确认出库 48 箱 vs 实收 42 箱，少收 6 件。", sample_query="SKU-1042-M 少收了几件?", planner_thought="热敏打印偏淡且紧邻 L 码行，调用 zoom_qty_cell 带表头 2× 放大核清数字 42。"),
+        _make_item_detail(sku="SKU-1042-S", item_name="无糖乌龙茶", spec="S", out_rows=[42], rec_rows=[42], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_1042S"]}, reason="紧邻 M 码淡字行，S 码双方均为 42 箱，未发生串行。", sample_query="SKU-1042-S 一致吗?", planner_thought="确认邻行 S 码读数 42 清晰无误。"),
+        _make_item_detail(sku="SKU-1042-M", item_name="无糖乌龙茶", spec="M", out_rows=[48], rec_rows=[42], anomaly="数量差异", tool="zoom_qty_cell", call={"tool": "zoom_qty_cell", "ids": ["Q_1042M"]}, reason="实收数字热敏断针偏淡且夹在 S(42)/L(20) 之间，2× 放大确认出库 48 箱 vs 实收 42 箱，少收 6 件。", sample_query="SKU-1042-M 少收了几件?", planner_thought="热敏打印偏淡且紧邻 S/L 同品行，调用 zoom_qty_cell 带表头 2× 放大核清数字 42。"),
         _make_item_detail(sku="SKU-1042-L", item_name="无糖乌龙茶", spec="L", out_rows=[20], rec_rows=[20], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_1042L"]}, reason="L 码双方均为 20 箱。", sample_query="SKU-1042-L 一致吗?", planner_thought="确认 L 码与 M 码严格隔离。"),
+        _make_item_detail(sku="SKU-1055", item_name="电解质水 500ml×24", spec="箱", out_rows=[35], rec_rows=[35], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_1055"]}, reason="双方均为 35 箱。", sample_query="SKU-1055 一致吗?", planner_thought="整行复核一致。"),
         _make_item_detail(sku="SKU-1078", item_name="原味苏打水", spec="箱", out_rows=[16], rec_rows=[16], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_1078"]}, reason="双方均为 16 箱。", sample_query="SKU-1078 有差异吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="SKU-1091", item_name="气泡苏打水 330ml×24", spec="箱", out_rows=[24], rec_rows=[24], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_1091"]}, reason="双方均为 24 箱。", sample_query="SKU-1091 一致吗?", planner_thought="整行复核一致。"),
     ]
-    samples.append(_WarehouseSample("02", "TR-00261224-002 · 杭州西湖分仓", "华东智慧总仓 → 杭州西湖分仓 · 2026-12-24 · 4 项明细待核验", "TR-00261224-002", "TR-00261224-002", False, oi2, ri2, ol2, rl2, _doc_from_rows("outbound", "TR-00261224-002", out_r2), _doc_from_rows("received", "TR-00261224-002", rec_r2), cands2, items2, "SKU-1042-M", "SKU-1042-M 少收了几件?", {"extract": 1.18, "rules": 0.01, "plan_crop": 0.54, "audit": 0.96}))
+    samples.append(_WarehouseSample("02", "TR-00261224-002 · 杭州西湖商超仓", "华东智慧总仓 → 杭州西湖商超仓 · 2026-12-24 · 7 项明细待核验", "TR-00261224-002", "TR-00261224-002", False, oi2, ri2, ol2, rl2, _doc_from_rows("outbound", "TR-00261224-002", out_r2), _doc_from_rows("received", "TR-00261224-002", rec_r2), cands2, items2, "SKU-1042-M", "SKU-1042-M 少收了几件?", {"extract": 1.18, "rules": 0.01, "plan_crop": 0.54, "audit": 0.96}))
 
-    # 03 多收差异
+    # 03 多收差异（7 行 + M/L 同品干扰项 SKU-1108-M=18）
     out_r3 = [
-        {"row_index": 1, "sku_code": "SKU-1108-L", "item_name": "柔顺洗衣液 2kg", "spec": "瓶", "bin": "C-02", "unit": "瓶", "qty": 18},
-        {"row_index": 2, "sku_code": "SKU-1122", "item_name": "抽纸 3 层×6", "spec": "提", "bin": "C-05", "unit": "提", "qty": 40},
-        {"row_index": 3, "sku_code": "SKU-1139", "item_name": "厨房湿巾 80 抽", "spec": "包", "bin": "C-09", "unit": "包", "qty": 25},
+        {"row_index": 1, "sku_code": "SKU-1108-M", "item_name": "浓缩洗衣凝珠 36颗/盒", "spec": "盒", "bin": "C-01", "unit": "盒", "qty": 18},
+        {"row_index": 2, "sku_code": "SKU-1108-L", "item_name": "浓缩洗衣凝珠 52颗/盒", "spec": "盒", "bin": "C-02", "unit": "盒", "qty": 18},
+        {"row_index": 3, "sku_code": "SKU-1122", "item_name": "抽纸 3 层×6", "spec": "提", "bin": "C-05", "unit": "提", "qty": 40},
+        {"row_index": 4, "sku_code": "SKU-1139", "item_name": "厨房湿巾 80 抽", "spec": "包", "bin": "C-09", "unit": "包", "qty": 25},
+        {"row_index": 5, "sku_code": "SKU-1154", "item_name": "除菌洗洁精 1.2kg", "spec": "瓶", "bin": "C-10", "unit": "瓶", "qty": 20},
+        {"row_index": 6, "sku_code": "SKU-1168", "item_name": "柔顺留香珠 200g", "spec": "瓶", "bin": "C-12", "unit": "瓶", "qty": 24},
+        {"row_index": 7, "sku_code": "SKU-1180", "item_name": "家用消毒液 1L", "spec": "瓶", "bin": "C-15", "unit": "瓶", "qty": 18},
     ]
     rec_r3 = [
-        {"row_index": 1, "sku_code": "SKU-1108-L", "item_name": "柔顺洗衣液 2kg", "spec": "瓶", "bin": "C-02", "unit": "瓶", "qty": 22},
-        {"row_index": 2, "sku_code": "SKU-1122", "item_name": "抽纸 3 层×6", "spec": "提", "bin": "C-05", "unit": "提", "qty": 40},
-        {"row_index": 3, "sku_code": "SKU-1139", "item_name": "厨房湿巾 80 抽", "spec": "包", "bin": "C-09", "unit": "包", "qty": 25},
+        {**r, "qty": 22 if r["sku_code"] == "SKU-1108-L" else r["qty"]}
+        for r in out_r3
     ]
-    oi3, ol3 = _render_slip(doc_kind="outbound", title="华东智慧仓配 · 调拨出库单", subtitle_en="EAST-CHINA SMART FULFILLMENT · OUTBOUND TRANSFER SLIP", warehouse_from="华东智慧总仓", warehouse_to="宁波北仑分仓", order_no="TR-00261224-003", doc_date="2026-12-24", operator="王海涛", rows=out_r3)
-    ri3, rl3 = _render_slip(doc_kind="received", title="宁波北仑分仓 · 实收验收单", subtitle_en="EAST-CHINA SMART FULFILLMENT · GOODS RECEIPT VERIFICATION", warehouse_from="华东智慧总仓", warehouse_to="宁波北仑分仓", order_no="TR-00261224-003", doc_date="2026-12-24", operator="李思琪", rows=rec_r3)
+    oi3, ol3 = _render_slip(doc_kind="outbound", title="华东智慧仓配 · 调拨出库单", subtitle_en="EAST-CHINA SMART FULFILLMENT · OUTBOUND TRANSFER SLIP", warehouse_from="华东智慧总仓", warehouse_to="宁波北仑保税仓", order_no="TR-00261224-003", doc_date="2026-12-24", operator="王海涛", rows=out_r3)
+    ri3, rl3 = _render_slip(doc_kind="received", title="宁波北仑保税仓 · 实收验收单", subtitle_en="EAST-CHINA SMART FULFILLMENT · GOODS RECEIPT VERIFICATION", warehouse_from="华东智慧总仓", warehouse_to="宁波北仑保税仓", order_no="TR-00261224-003", doc_date="2026-12-24", operator="李思琪", rows=rec_r3)
     cands3 = {
-        "Q_1108": {"label": "SKU-1108-L 数量格(2×)", "target": "SKU-1108-L", "tool": "zoom_qty_cell", "outbound": [ol3["header_qty_box"], ol3["qty_boxes"][1]], "received": [rl3["header_qty_box"], rl3["qty_boxes"][1]]},
-        "R_1122": {"label": "SKU-1122 整行", "target": "SKU-1122", "tool": "crop_sku_rows", "outbound": [ol3["row_boxes"][2]], "received": [rl3["row_boxes"][2]]},
-        "R_1139": {"label": "SKU-1139 整行", "target": "SKU-1139", "tool": "crop_sku_rows", "outbound": [ol3["row_boxes"][3]], "received": [rl3["row_boxes"][3]]},
+        "Q_1108": {"label": "SKU-1108-L 数量格(2×)", "target": "SKU-1108-L", "tool": "zoom_qty_cell", "outbound": [ol3["header_qty_box"], ol3["qty_boxes"][2]], "received": [rl3["header_qty_box"], rl3["qty_boxes"][2]]},
+        "R_1108M": {"label": "SKU-1108-M 整行(邻行)", "target": "SKU-1108-M", "tool": "crop_sku_rows", "outbound": [ol3["row_boxes"][1]], "received": [rl3["row_boxes"][1]]},
+        "R_1122": {"label": "SKU-1122 整行", "target": "SKU-1122", "tool": "crop_sku_rows", "outbound": [ol3["row_boxes"][3]], "received": [rl3["row_boxes"][3]]},
+        "R_1139": {"label": "SKU-1139 整行", "target": "SKU-1139", "tool": "crop_sku_rows", "outbound": [ol3["row_boxes"][4]], "received": [rl3["row_boxes"][4]]},
+        "R_1154": {"label": "SKU-1154 整行", "target": "SKU-1154", "tool": "crop_sku_rows", "outbound": [ol3["row_boxes"][5]], "received": [rl3["row_boxes"][5]]},
+        "R_1168": {"label": "SKU-1168 整行", "target": "SKU-1168", "tool": "crop_sku_rows", "outbound": [ol3["row_boxes"][6]], "received": [rl3["row_boxes"][6]]},
+        "R_1180": {"label": "SKU-1180 整行", "target": "SKU-1180", "tool": "crop_sku_rows", "outbound": [ol3["row_boxes"][7]], "received": [rl3["row_boxes"][7]]},
     }
     items3 = [
-        _make_item_detail(sku="SKU-1108-L", item_name="柔顺洗衣液 2kg", spec="瓶", out_rows=[18], rec_rows=[22], anomaly="数量差异", tool="zoom_qty_cell", call={"tool": "zoom_qty_cell", "ids": ["Q_1108"]}, reason="2× 放大核清出库 18 瓶、实收 22 瓶，多收 4 件，需发起补单或退回。", sample_query="SKU-1108-L 实收多了几件?", planner_thought="请求 zoom_qty_cell 核实实收多发 4 瓶，排除看错列风险。"),
+        _make_item_detail(sku="SKU-1108-M", item_name="浓缩洗衣凝珠 36颗/盒", spec="盒", out_rows=[18], rec_rows=[18], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_1108M"]}, reason="同品 36 颗装双方均为 18 盒，未与 52 颗装混淆。", sample_query="SKU-1108-M 一致吗?", planner_thought="核对同系列相邻规格无差异。"),
+        _make_item_detail(sku="SKU-1108-L", item_name="浓缩洗衣凝珠 52颗/盒", spec="盒", out_rows=[18], rec_rows=[22], anomaly="数量差异", tool="zoom_qty_cell", call={"tool": "zoom_qty_cell", "ids": ["Q_1108"]}, reason="2× 放大核清出库 18 盒、实收 22 盒，多收 4 件，需发起补单或退回。", sample_query="SKU-1108-L 实收多了几件?", planner_thought="请求 zoom_qty_cell 核实 52 颗装实收多发 4 盒，排除与邻行 18 混淆。"),
         _make_item_detail(sku="SKU-1122", item_name="抽纸 3 层×6", spec="提", out_rows=[40], rec_rows=[40], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_1122"]}, reason="双方均为 40 提。", sample_query="SKU-1122 一致吗?", planner_thought="整行复核一致。"),
         _make_item_detail(sku="SKU-1139", item_name="厨房湿巾 80 抽", spec="包", out_rows=[25], rec_rows=[25], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_1139"]}, reason="双方均为 25 包。", sample_query="SKU-1139 一致吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="SKU-1154", item_name="除菌洗洁精 1.2kg", spec="瓶", out_rows=[20], rec_rows=[20], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_1154"]}, reason="双方均为 20 瓶。", sample_query="SKU-1154 一致吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="SKU-1168", item_name="柔顺留香珠 200g", spec="瓶", out_rows=[24], rec_rows=[24], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_1168"]}, reason="双方均为 24 瓶。", sample_query="SKU-1168 一致吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="SKU-1180", item_name="家用消毒液 1L", spec="瓶", out_rows=[18], rec_rows=[18], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_1180"]}, reason="双方均为 18 瓶。", sample_query="SKU-1180 一致吗?", planner_thought="整行复核一致。"),
     ]
-    samples.append(_WarehouseSample("03", "TR-00261224-003 · 宁波北仑分仓", "华东智慧总仓 → 宁波北仑分仓 · 2026-12-24 · 3 项明细待核验", "TR-00261224-003", "TR-00261224-003", False, oi3, ri3, ol3, rl3, _doc_from_rows("outbound", "TR-00261224-003", out_r3), _doc_from_rows("received", "TR-00261224-003", rec_r3), cands3, items3, "SKU-1108-L", "SKU-1108-L 实收多了几件?", {"extract": 1.05, "rules": 0.01, "plan_crop": 0.49, "audit": 0.88}))
+    samples.append(_WarehouseSample("03", "TR-00261224-003 · 宁波北仑保税仓", "华东智慧总仓 → 宁波北仑保税仓 · 2026-12-24 · 7 项明细待核验", "TR-00261224-003", "TR-00261224-003", False, oi3, ri3, ol3, rl3, _doc_from_rows("outbound", "TR-00261224-003", out_r3), _doc_from_rows("received", "TR-00261224-003", rec_r3), cands3, items3, "SKU-1108-L", "SKU-1108-L 实收多了几件?", {"extract": 1.05, "rules": 0.01, "plan_crop": 0.49, "audit": 0.88}))
 
-    # 04 行序变化
+    # 04 行序完全打乱（7 行零误报）
     out_r4 = [
         {"row_index": 1, "sku_code": "TEA-GRN-S", "item_name": "龙井绿茶礼盒", "spec": "盒", "bin": "E-01", "unit": "盒", "qty": 12},
         {"row_index": 2, "sku_code": "TEA-BLK-M", "item_name": "正山小种红茶", "spec": "罐", "bin": "E-03", "unit": "罐", "qty": 28},
         {"row_index": 3, "sku_code": "TEA-OOL-L", "item_name": "大红袍乌龙茶", "spec": "罐", "bin": "E-06", "unit": "罐", "qty": 15},
         {"row_index": 4, "sku_code": "TEA-JSM-S", "item_name": "茉莉花茶", "spec": "袋", "bin": "E-08", "unit": "袋", "qty": 36},
+        {"row_index": 5, "sku_code": "TEA-GRN-L", "item_name": "龙井绿茶礼盒", "spec": "L盒", "bin": "E-02", "unit": "盒", "qty": 18},
+        {"row_index": 6, "sku_code": "TEA-PUH-M", "item_name": "陈年普洱熟茶饼", "spec": "饼", "bin": "E-10", "unit": "饼", "qty": 22},
+        {"row_index": 7, "sku_code": "TEA-WHT-S", "item_name": "福鼎白毫银针", "spec": "罐", "bin": "E-12", "unit": "罐", "qty": 14},
     ]
-    rec_r4 = [{**r, "row_index": i + 1} for i, r in enumerate([out_r4[3], out_r4[1], out_r4[0], out_r4[2]])]
-    oi4, ol4 = _render_slip(doc_kind="outbound", title="华东智慧仓配 · 调拨出库单", subtitle_en="EAST-CHINA SMART FULFILLMENT · OUTBOUND TRANSFER SLIP", warehouse_from="华东智慧总仓", warehouse_to="苏州园区分仓", order_no="TR-00261224-004", doc_date="2026-12-24", operator="林志远", rows=out_r4)
-    ri4, rl4 = _render_slip(doc_kind="received", title="苏州园区分仓 · 实收验收单", subtitle_en="EAST-CHINA SMART FULFILLMENT · GOODS RECEIPT VERIFICATION", warehouse_from="华东智慧总仓", warehouse_to="苏州园区分仓", order_no="TR-00261224-004", doc_date="2026-12-24", operator="陈晓敏", rows=rec_r4)
+    perm4 = [4, 1, 6, 0, 5, 2, 3]  # [5, 2, 7, 1, 6, 3, 4] 1-indexed
+    rec_r4 = [{**out_r4[src_i], "row_index": i + 1} for i, src_i in enumerate(perm4)]
+    oi4, ol4 = _render_slip(doc_kind="outbound", title="华东智慧仓配 · 调拨出库单", subtitle_en="EAST-CHINA SMART FULFILLMENT · OUTBOUND TRANSFER SLIP", warehouse_from="华东智慧总仓", warehouse_to="苏州园区精益仓", order_no="TR-00261224-004", doc_date="2026-12-24", operator="林志远", rows=out_r4)
+    ri4, rl4 = _render_slip(doc_kind="received", title="苏州园区精益仓 · 实收验收单", subtitle_en="EAST-CHINA SMART FULFILLMENT · GOODS RECEIPT VERIFICATION", warehouse_from="华东智慧总仓", warehouse_to="苏州园区精益仓", order_no="TR-00261224-004", doc_date="2026-12-24", operator="陈晓敏", rows=rec_r4)
     cands4 = {
-        "R_GRN": {"label": "TEA-GRN-S 跨行对齐", "target": "TEA-GRN-S", "tool": "crop_sku_rows", "outbound": [ol4["row_boxes"][1]], "received": [rl4["row_boxes"][3]]},
+        "R_GRN": {"label": "TEA-GRN-S 跨行对齐", "target": "TEA-GRN-S", "tool": "crop_sku_rows", "outbound": [ol4["row_boxes"][1]], "received": [rl4["row_boxes"][4]]},
         "R_BLK": {"label": "TEA-BLK-M 整行", "target": "TEA-BLK-M", "tool": "crop_sku_rows", "outbound": [ol4["row_boxes"][2]], "received": [rl4["row_boxes"][2]]},
-        "R_OOL": {"label": "TEA-OOL-L 跨行对齐", "target": "TEA-OOL-L", "tool": "crop_sku_rows", "outbound": [ol4["row_boxes"][3]], "received": [rl4["row_boxes"][4]]},
-        "R_JSM": {"label": "TEA-JSM-S 跨行对齐", "target": "TEA-JSM-S", "tool": "crop_sku_rows", "outbound": [ol4["row_boxes"][4]], "received": [rl4["row_boxes"][1]]},
+        "R_OOL": {"label": "TEA-OOL-L 跨行对齐", "target": "TEA-OOL-L", "tool": "crop_sku_rows", "outbound": [ol4["row_boxes"][3]], "received": [rl4["row_boxes"][6]]},
+        "R_JSM": {"label": "TEA-JSM-S 跨行对齐", "target": "TEA-JSM-S", "tool": "crop_sku_rows", "outbound": [ol4["row_boxes"][4]], "received": [rl4["row_boxes"][7]]},
+        "R_GRNL": {"label": "TEA-GRN-L 跨行对齐", "target": "TEA-GRN-L", "tool": "crop_sku_rows", "outbound": [ol4["row_boxes"][5]], "received": [rl4["row_boxes"][1]]},
+        "R_PUH": {"label": "TEA-PUH-M 跨行对齐", "target": "TEA-PUH-M", "tool": "crop_sku_rows", "outbound": [ol4["row_boxes"][6]], "received": [rl4["row_boxes"][5]]},
+        "R_WHT": {"label": "TEA-WHT-S 跨行对齐", "target": "TEA-WHT-S", "tool": "crop_sku_rows", "outbound": [ol4["row_boxes"][7]], "received": [rl4["row_boxes"][3]]},
     }
     items4 = [
-        _make_item_detail(sku="TEA-GRN-S", item_name="龙井绿茶礼盒", spec="盒", out_rows=[12], rec_rows=[12], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_GRN"]}, reason="出库第 1 行对齐实收第 3 行，均为 12 盒，零误报。", sample_query="TEA-GRN-S 行序打乱后数量一致吗?", planner_thought="跨行序对齐出库第 1 行与实收第 3 行验证一致。"),
+        _make_item_detail(sku="TEA-GRN-S", item_name="龙井绿茶礼盒", spec="盒", out_rows=[12], rec_rows=[12], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_GRN"]}, reason="出库第 1 行对齐实收第 4 行，均为 12 盒，零误报。", sample_query="TEA-GRN-S 行序打乱后数量一致吗?", planner_thought="跨 7 行乱序对齐出库第 1 行与实收第 4 行验证一致。"),
         _make_item_detail(sku="TEA-BLK-M", item_name="正山小种红茶", spec="罐", out_rows=[28], rec_rows=[28], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BLK"]}, reason="双方均为 28 罐。", sample_query="TEA-BLK-M 数量对吗?", planner_thought="对齐验证一致。"),
-        _make_item_detail(sku="TEA-OOL-L", item_name="大红袍乌龙茶", spec="罐", out_rows=[15], rec_rows=[15], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_OOL"]}, reason="出库第 3 行对齐实收第 4 行，均为 15 罐。", sample_query="TEA-OOL-L 数量一致吗?", planner_thought="跨行序对齐验证一致。"),
-        _make_item_detail(sku="TEA-JSM-S", item_name="茉莉花茶", spec="袋", out_rows=[36], rec_rows=[36], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_JSM"]}, reason="出库第 4 行对齐实收第 1 行，均为 36 袋。", sample_query="TEA-JSM-S 数量一致吗?", planner_thought="跨行序对齐验证一致。"),
+        _make_item_detail(sku="TEA-OOL-L", item_name="大红袍乌龙茶", spec="罐", out_rows=[15], rec_rows=[15], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_OOL"]}, reason="出库第 3 行对齐实收第 6 行，均为 15 罐。", sample_query="TEA-OOL-L 数量一致吗?", planner_thought="跨行序对齐验证一致。"),
+        _make_item_detail(sku="TEA-JSM-S", item_name="茉莉花茶", spec="袋", out_rows=[36], rec_rows=[36], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_JSM"]}, reason="出库第 4 行对齐实收第 7 行，均为 36 袋。", sample_query="TEA-JSM-S 数量一致吗?", planner_thought="跨行序对齐验证一致。"),
+        _make_item_detail(sku="TEA-GRN-L", item_name="龙井绿茶礼盒", spec="L盒", out_rows=[18], rec_rows=[18], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_GRNL"]}, reason="出库第 5 行对齐实收第 1 行，与 S 盒严格隔离，均为 18 盒。", sample_query="TEA-GRN-L 一致吗?", planner_thought="跨行序对齐验证一致。"),
+        _make_item_detail(sku="TEA-PUH-M", item_name="陈年普洱熟茶饼", spec="饼", out_rows=[22], rec_rows=[22], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_PUH"]}, reason="出库第 6 行对齐实收第 5 行，均为 22 饼。", sample_query="TEA-PUH-M 一致吗?", planner_thought="跨行序对齐验证一致。"),
+        _make_item_detail(sku="TEA-WHT-S", item_name="福鼎白毫银针", spec="罐", out_rows=[14], rec_rows=[14], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_WHT"]}, reason="出库第 7 行对齐实收第 3 行，均为 14 罐。", sample_query="TEA-WHT-S 一致吗?", planner_thought="跨行序对齐验证一致。"),
     ]
-    samples.append(_WarehouseSample("04", "TR-00261224-004 · 苏州园区分仓", "华东智慧总仓 → 苏州园区分仓 · 2026-12-24 · 4 项明细待核验", "TR-00261224-004", "TR-00261224-004", False, oi4, ri4, ol4, rl4, _doc_from_rows("outbound", "TR-00261224-004", out_r4), _doc_from_rows("received", "TR-00261224-004", rec_r4), cands4, items4, "TEA-GRN-S", "TEA-GRN-S 行序打乱后数量一致吗?", {"extract": 1.24, "rules": 0.01, "plan_crop": 0.0, "audit": 0.0}))
+    samples.append(_WarehouseSample("04", "TR-00261224-004 · 苏州园区精益仓", "华东智慧总仓 → 苏州园区精益仓 · 2026-12-24 · 7 项明细待核验", "TR-00261224-004", "TR-00261224-004", False, oi4, ri4, ol4, rl4, _doc_from_rows("outbound", "TR-00261224-004", out_r4), _doc_from_rows("received", "TR-00261224-004", rec_r4), cands4, items4, "TEA-GRN-S", "TEA-GRN-S 行序打乱后数量一致吗?", {"extract": 1.24, "rules": 0.01, "plan_crop": 0.0, "audit": 0.0}))
 
-    # 05 同码分行
+    # 05 同码跨温区/库位分行（出库 7 行 / 实收 8 行满表！）
     out_r5 = [
-        {"row_index": 1, "sku_code": "SKU-2081-L", "item_name": "低温鲜奶 950ml", "spec": "瓶", "bin": "A-03", "unit": "瓶", "qty": 15},
-        {"row_index": 2, "sku_code": "SKU-2110", "item_name": "低温酸奶 180g×4", "spec": "组", "bin": "A-05", "unit": "组", "qty": 24},
-        {"row_index": 3, "sku_code": "SKU-2081-L", "item_name": "低温鲜奶 950ml", "spec": "瓶", "bin": "B-11", "unit": "瓶", "qty": 25},
-        {"row_index": 4, "sku_code": "SKU-2156", "item_name": "全脂纯牛奶 1L", "spec": "箱", "bin": "C-01", "unit": "箱", "qty": 18},
+        {"row_index": 1, "sku_code": "SKU-2081-L", "item_name": "低温巴氏鲜奶 950ml", "spec": "瓶", "bin": "C1-03", "unit": "瓶", "qty": 15},
+        {"row_index": 2, "sku_code": "SKU-2110", "item_name": "低温酸奶 180g×4", "spec": "组", "bin": "C1-05", "unit": "组", "qty": 24},
+        {"row_index": 3, "sku_code": "SKU-2081-M", "item_name": "低温巴氏鲜奶 450ml", "spec": "瓶", "bin": "C1-08", "unit": "瓶", "qty": 20},
+        {"row_index": 4, "sku_code": "SKU-2081-L", "item_name": "低温巴氏鲜奶 950ml", "spec": "瓶", "bin": "C2-11", "unit": "瓶", "qty": 25},
+        {"row_index": 5, "sku_code": "SKU-2156", "item_name": "全脂纯牛奶 1L", "spec": "箱", "bin": "C2-14", "unit": "箱", "qty": 18},
+        {"row_index": 6, "sku_code": "SKU-2172", "item_name": "淡奶油 1L（冷链）", "spec": "盒", "bin": "C3-02", "unit": "盒", "qty": 16},
+        {"row_index": 7, "sku_code": "SKU-2190", "item_name": "马苏里拉奶酪 450g", "spec": "袋", "bin": "C3-09", "unit": "袋", "qty": 30},
     ]
     rec_r5 = [
-        {"row_index": 1, "sku_code": "SKU-2081-L", "item_name": "低温鲜奶 950ml", "spec": "瓶", "bin": "A-03", "unit": "瓶", "qty": 10},
-        {"row_index": 2, "sku_code": "SKU-2110", "item_name": "低温酸奶 180g×4", "spec": "组", "bin": "A-05", "unit": "组", "qty": 24},
-        {"row_index": 3, "sku_code": "SKU-2081-L", "item_name": "低温鲜奶 950ml", "spec": "瓶", "bin": "B-11", "unit": "瓶", "qty": 18},
-        {"row_index": 4, "sku_code": "SKU-2156", "item_name": "全脂纯牛奶 1L", "spec": "箱", "bin": "C-01", "unit": "箱", "qty": 18},
-        {"row_index": 5, "sku_code": "SKU-2081-L", "item_name": "低温鲜奶 950ml", "spec": "瓶", "bin": "C-05", "unit": "瓶", "qty": 12},
+        {"row_index": 1, "sku_code": "SKU-2081-L", "item_name": "低温巴氏鲜奶 950ml", "spec": "瓶", "bin": "C1-03", "unit": "瓶", "qty": 10},
+        {"row_index": 2, "sku_code": "SKU-2110", "item_name": "低温酸奶 180g×4", "spec": "组", "bin": "C1-05", "unit": "组", "qty": 24},
+        {"row_index": 3, "sku_code": "SKU-2081-M", "item_name": "低温巴氏鲜奶 450ml", "spec": "瓶", "bin": "C1-08", "unit": "瓶", "qty": 20},
+        {"row_index": 4, "sku_code": "SKU-2081-L", "item_name": "低温巴氏鲜奶 950ml", "spec": "瓶", "bin": "C2-11", "unit": "瓶", "qty": 18},
+        {"row_index": 5, "sku_code": "SKU-2156", "item_name": "全脂纯牛奶 1L", "spec": "箱", "bin": "C2-14", "unit": "箱", "qty": 18},
+        {"row_index": 6, "sku_code": "SKU-2172", "item_name": "淡奶油 1L（冷链）", "spec": "盒", "bin": "C3-02", "unit": "盒", "qty": 16},
+        {"row_index": 7, "sku_code": "SKU-2081-L", "item_name": "低温巴氏鲜奶 950ml", "spec": "瓶", "bin": "C3-05", "unit": "瓶", "qty": 12},
+        {"row_index": 8, "sku_code": "SKU-2190", "item_name": "马苏里拉奶酪 450g", "spec": "袋", "bin": "C3-09", "unit": "袋", "qty": 30},
     ]
-    oi5, ol5 = _render_slip(doc_kind="outbound", title="华东智慧仓配 · 调拨出库单", subtitle_en="EAST-CHINA SMART FULFILLMENT · OUTBOUND TRANSFER SLIP", warehouse_from="华东智慧总仓", warehouse_to="南京冷链分仓", order_no="TR-00261224-005", doc_date="2026-12-24", operator="赵建国", rows=out_r5)
-    ri5, rl5 = _render_slip(doc_kind="received", title="南京冷链分仓 · 实收验收单", subtitle_en="EAST-CHINA SMART FULFILLMENT · GOODS RECEIPT VERIFICATION", warehouse_from="华东智慧总仓", warehouse_to="南京冷链分仓", order_no="TR-00261224-005", doc_date="2026-12-24", operator="孙嘉豪", rows=rec_r5)
+    oi5, ol5 = _render_slip(doc_kind="outbound", title="华东智慧仓配 · 调拨出库单", subtitle_en="EAST-CHINA SMART FULFILLMENT · OUTBOUND TRANSFER SLIP", warehouse_from="华东智慧总仓", warehouse_to="南京江宁冷链仓", order_no="TR-00261224-005", doc_date="2026-12-24", operator="赵建国", rows=out_r5)
+    ri5, rl5 = _render_slip(doc_kind="received", title="南京江宁冷链仓 · 实收验收单", subtitle_en="EAST-CHINA SMART FULFILLMENT · GOODS RECEIPT VERIFICATION", warehouse_from="华东智慧总仓", warehouse_to="南京江宁冷链仓", order_no="TR-00261224-005", doc_date="2026-12-24", operator="孙嘉豪", rows=rec_r5)
     cands5 = {
         "M_GRP1": {"label": "SKU-2081-L 分行组 A", "target": "SKU-2081-L", "tool": "collect_multi_rows", "outbound": [ol5["row_boxes"][1]], "received": [rl5["row_boxes"][1]]},
-        "M_GRP2": {"label": "SKU-2081-L 分行组 B", "target": "SKU-2081-L", "tool": "collect_multi_rows", "outbound": [ol5["row_boxes"][3]], "received": [rl5["row_boxes"][3], rl5["row_boxes"][5]]},
+        "M_GRP2": {"label": "SKU-2081-L 分行组 B", "target": "SKU-2081-L", "tool": "collect_multi_rows", "outbound": [ol5["row_boxes"][4]], "received": [rl5["row_boxes"][4], rl5["row_boxes"][7]]},
         "R_2110": {"label": "SKU-2110 整行", "target": "SKU-2110", "tool": "crop_sku_rows", "outbound": [ol5["row_boxes"][2]], "received": [rl5["row_boxes"][2]]},
-        "R_2156": {"label": "SKU-2156 整行", "target": "SKU-2156", "tool": "crop_sku_rows", "outbound": [ol5["row_boxes"][4]], "received": [rl5["row_boxes"][4]]},
+        "R_2081M": {"label": "SKU-2081-M 整行(规格干扰)", "target": "SKU-2081-M", "tool": "crop_sku_rows", "outbound": [ol5["row_boxes"][3]], "received": [rl5["row_boxes"][3]]},
+        "R_2156": {"label": "SKU-2156 整行", "target": "SKU-2156", "tool": "crop_sku_rows", "outbound": [ol5["row_boxes"][5]], "received": [rl5["row_boxes"][5]]},
+        "R_2172": {"label": "SKU-2172 整行", "target": "SKU-2172", "tool": "crop_sku_rows", "outbound": [ol5["row_boxes"][6]], "received": [rl5["row_boxes"][6]]},
+        "R_2190": {"label": "SKU-2190 整行", "target": "SKU-2190", "tool": "crop_sku_rows", "outbound": [ol5["row_boxes"][7]], "received": [rl5["row_boxes"][8]]},
     }
     items5 = [
-        _make_item_detail(sku="SKU-2081-L", item_name="低温鲜奶 950ml", spec="瓶", out_rows=[15, 25], rec_rows=[10, 18, 12], anomaly="同 SKU 分行", tool="collect_multi_rows", call={"tool": "collect_multi_rows", "ids": ["M_GRP1", "M_GRP2"]}, reason="跨库位多行拼接核清：出库 15+25=40，实收 10+18+12=40，一致自动放行。", sample_query="SKU-2081-L 分多行记录，总数一致吗?", planner_thought="同 SKU 分散在多个库位，协议要求一次性选全 M_GRP1 与 M_GRP2（漏选将被拦截）。"),
+        _make_item_detail(sku="SKU-2081-L", item_name="低温巴氏鲜奶 950ml", spec="瓶", out_rows=[15, 25], rec_rows=[10, 18, 12], anomaly="同 SKU 分行", tool="collect_multi_rows", call={"tool": "collect_multi_rows", "ids": ["M_GRP1", "M_GRP2"]}, reason="跨 C1/C2/C3 三个冷库位多行拼接核清（排除 450ml 规格 SKU-2081-M）：出库 15+25=40，实收 10+18+12=40，一致自动放行。", sample_query="SKU-2081-L 分多行记录，总数一致吗?", planner_thought="同 SKU 分散在 C1-03/C2-11/C3-05 三个冷库位，协议要求一次性选全 M_GRP1 与 M_GRP2（漏选将被拦截）。"),
         _make_item_detail(sku="SKU-2110", item_name="低温酸奶 180g×4", spec="组", out_rows=[24], rec_rows=[24], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_2110"]}, reason="核对一致：24 组。", sample_query="SKU-2110 数量对吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="SKU-2081-M", item_name="低温巴氏鲜奶 450ml", spec="瓶", out_rows=[20], rec_rows=[20], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_2081M"]}, reason="与 950ml 装严格隔离，双方均为 20 瓶。", sample_query="SKU-2081-M 和 950ml 混了吗?", planner_thought="裁剪确认 450ml 规格独立核算。"),
         _make_item_detail(sku="SKU-2156", item_name="全脂纯牛奶 1L", spec="箱", out_rows=[18], rec_rows=[18], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_2156"]}, reason="核对一致：18 箱。", sample_query="SKU-2156 数量对吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="SKU-2172", item_name="淡奶油 1L（冷链）", spec="盒", out_rows=[16], rec_rows=[16], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_2172"]}, reason="核对一致：16 盒。", sample_query="SKU-2172 一致吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="SKU-2190", item_name="马苏里拉奶酪 450g", spec="袋", out_rows=[30], rec_rows=[30], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_2190"]}, reason="核对一致：30 袋。", sample_query="SKU-2190 一致吗?", planner_thought="整行复核一致。"),
     ]
-    samples.append(_WarehouseSample("05", "TR-00261224-005 · 南京冷链分仓", "华东智慧总仓 → 南京冷链分仓 · 2026-12-24 · 3 项明细待核验", "TR-00261224-005", "TR-00261224-005", False, oi5, ri5, ol5, rl5, _doc_from_rows("outbound", "TR-00261224-005", out_r5), _doc_from_rows("received", "TR-00261224-005", rec_r5), cands5, items5, "SKU-2081-L", "SKU-2081-L 分多行记录，总数一致吗?", {"extract": 1.31, "rules": 0.01, "plan_crop": 0.62, "audit": 1.08}))
+    samples.append(_WarehouseSample("05", "TR-00261224-005 · 南京江宁冷链仓", "华东智慧总仓 → 南京江宁冷链仓 · 2026-12-24 · 6 项明细（实收 8 行）", "TR-00261224-005", "TR-00261224-005", False, oi5, ri5, ol5, rl5, _doc_from_rows("outbound", "TR-00261224-005", out_r5), _doc_from_rows("received", "TR-00261224-005", rec_r5), cands5, items5, "SKU-2081-L", "SKU-2081-L 分多行记录，总数一致吗?", {"extract": 1.31, "rules": 0.01, "plan_crop": 0.62, "audit": 1.08}))
 
-    # 06 单号冲突
+    # 06 单号冲突（6 行全一致，仅末两位颠倒触发熔断）
     out_r6 = [
         {"row_index": 1, "sku_code": "SKU-4001", "item_name": "烘焙咖啡豆 1kg", "spec": "袋", "bin": "D-01", "unit": "袋", "qty": 10},
         {"row_index": 2, "sku_code": "SKU-4022", "item_name": "可可粉 500g", "spec": "罐", "bin": "D-04", "unit": "罐", "qty": 16},
         {"row_index": 3, "sku_code": "SKU-4058", "item_name": "海盐焦糖糖浆", "spec": "瓶", "bin": "D-07", "unit": "瓶", "qty": 12},
+        {"row_index": 4, "sku_code": "SKU-4064", "item_name": "香草风味糖浆 750ml", "spec": "瓶", "bin": "D-08", "unit": "瓶", "qty": 14},
+        {"row_index": 5, "sku_code": "SKU-4079", "item_name": "燕麦奶 1L×6", "spec": "箱", "bin": "D-11", "unit": "箱", "qty": 20},
+        {"row_index": 6, "sku_code": "SKU-4091", "item_name": "手冲滤纸 V60（100张）", "spec": "盒", "bin": "D-14", "unit": "盒", "qty": 32},
     ]
     oi6, ol6 = _render_slip(doc_kind="outbound", title="华东智慧仓配 · 调拨出库单", subtitle_en="EAST-CHINA SMART FULFILLMENT · OUTBOUND TRANSFER SLIP", warehouse_from="华东智慧总仓", warehouse_to="无锡太湖分仓", order_no="TR-00261224-006", doc_date="2026-12-24", operator="王海涛", rows=out_r6)
     ri6, rl6 = _render_slip(doc_kind="received", title="无锡太湖分仓 · 实收验收单", subtitle_en="EAST-CHINA SMART FULFILLMENT · GOODS RECEIPT VERIFICATION", warehouse_from="华东智慧总仓", warehouse_to="无锡太湖分仓", order_no="TR-00261224-060", doc_date="2026-12-24", operator="李思琪", rows=out_r6)
@@ -948,27 +1112,34 @@ def _create_samples() -> list[_WarehouseSample]:
         "R_4001": {"label": "SKU-4001 整行", "target": "SKU-4001", "tool": "crop_sku_rows", "outbound": [ol6["row_boxes"][1]], "received": [rl6["row_boxes"][1]]},
         "R_4022": {"label": "SKU-4022 整行", "target": "SKU-4022", "tool": "crop_sku_rows", "outbound": [ol6["row_boxes"][2]], "received": [rl6["row_boxes"][2]]},
         "R_4058": {"label": "SKU-4058 整行", "target": "SKU-4058", "tool": "crop_sku_rows", "outbound": [ol6["row_boxes"][3]], "received": [rl6["row_boxes"][3]]},
+        "R_4064": {"label": "SKU-4064 整行", "target": "SKU-4064", "tool": "crop_sku_rows", "outbound": [ol6["row_boxes"][4]], "received": [rl6["row_boxes"][4]]},
+        "R_4079": {"label": "SKU-4079 整行", "target": "SKU-4079", "tool": "crop_sku_rows", "outbound": [ol6["row_boxes"][5]], "received": [rl6["row_boxes"][5]]},
+        "R_4091": {"label": "SKU-4091 整行", "target": "SKU-4091", "tool": "crop_sku_rows", "outbound": [ol6["row_boxes"][6]], "received": [rl6["row_boxes"][6]]},
     }
     items6 = [
-        _make_item_detail(sku="transfer_order_no", item_name="调拨单号（保留前导零）", spec=None, out_rows=[], rec_rows=[], anomaly="单号冲突", tool="crop_order_no", call={"tool": "crop_order_no", "ids": ["HDR_NO"]}, order_no="TR-00261224-006", order_out="TR-00261224-006", order_rec="TR-00261224-060", reason="明细件数一致但单号末两位颠倒（006 ≠ 060），按分流规则暂停本批次核对。", sample_query="两张单据的调拨单号一致吗?", planner_thought="请求 crop_order_no 裁剪双侧条码与单号框，严格按原样字符串复核。"),
+        _make_item_detail(sku="transfer_order_no", item_name="调拨单号（保留前导零）", spec=None, out_rows=[], rec_rows=[], anomaly="单号冲突", tool="crop_order_no", call={"tool": "crop_order_no", "ids": ["HDR_NO"]}, order_no="TR-00261224-006", order_out="TR-00261224-006", order_rec="TR-00261224-060", reason="6 项明细件数全部一致，但单号末两位颠倒（006 ≠ 060），按分流规则暂停本批次核对。", sample_query="两张单据的调拨单号一致吗?", planner_thought="请求 crop_order_no 裁剪双侧条码与单号框，严格按原样字符串复核。"),
         _make_item_detail(sku="SKU-4001", item_name="烘焙咖啡豆 1kg", spec="袋", out_rows=[10], rec_rows=[10], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_4001"]}, reason="单品数量均为 10 袋（批次因单号冲突暂停）。", sample_query="SKU-4001 数量一致吗?", planner_thought="批次已挂起，仅核验单品数值一致。"),
         _make_item_detail(sku="SKU-4022", item_name="可可粉 500g", spec="罐", out_rows=[16], rec_rows=[16], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_4022"]}, reason="单品数量均为 16 罐（批次因单号冲突暂停）。", sample_query="SKU-4022 数量一致吗?", planner_thought="整行复核数值一致。"),
         _make_item_detail(sku="SKU-4058", item_name="海盐焦糖糖浆", spec="瓶", out_rows=[12], rec_rows=[12], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_4058"]}, reason="单品数量均为 12 瓶（批次因单号冲突暂停）。", sample_query="SKU-4058 数量一致吗?", planner_thought="整行复核数值一致。"),
+        _make_item_detail(sku="SKU-4064", item_name="香草风味糖浆 750ml", spec="瓶", out_rows=[14], rec_rows=[14], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_4064"]}, reason="单品数量均为 14 瓶（批次因单号冲突暂停）。", sample_query="SKU-4064 一致吗?", planner_thought="整行复核数值一致。"),
+        _make_item_detail(sku="SKU-4079", item_name="燕麦奶 1L×6", spec="箱", out_rows=[20], rec_rows=[20], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_4079"]}, reason="单品数量均为 20 箱（批次因单号冲突暂停）。", sample_query="SKU-4079 一致吗?", planner_thought="整行复核数值一致。"),
+        _make_item_detail(sku="SKU-4091", item_name="手冲滤纸 V60（100张）", spec="盒", out_rows=[32], rec_rows=[32], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_4091"]}, reason="单品数量均为 32 盒（批次因单号冲突暂停）。", sample_query="SKU-4091 一致吗?", planner_thought="整行复核数值一致。"),
     ]
-    samples.append(_WarehouseSample("06", "TR-00261224-006 · 无锡太湖分仓", "华东智慧总仓 → 无锡太湖分仓 · 2026-12-24 · 3 项明细待核验", "TR-00261224-006", "TR-00261224-060", True, oi6, ri6, ol6, rl6, _doc_from_rows("outbound", "TR-00261224-006", out_r6), _doc_from_rows("received", "TR-00261224-060", out_r6), cands6, items6, "transfer_order_no", "两张单据的调拨单号一致吗?", {"extract": 1.12, "rules": 0.01, "plan_crop": 0.45, "audit": 0.89}))
+    samples.append(_WarehouseSample("06", "TR-00261224-006 · 无锡太湖分仓", "华东智慧总仓 → 无锡太湖分仓 · 2026-12-24 · 6 项明细待核验", "TR-00261224-006", "TR-00261224-060", True, oi6, ri6, ol6, rl6, _doc_from_rows("outbound", "TR-00261224-006", out_r6), _doc_from_rows("received", "TR-00261224-060", out_r6), cands6, items6, "transfer_order_no", "两张单据的调拨单号一致吗?", {"extract": 1.12, "rules": 0.01, "plan_crop": 0.45, "audit": 0.89}))
 
-    # 07 封签遮挡 (BOX-L kraft tape seal!)
+    # 07 封签遮挡（7 行高密度包装耗材，BOX-L 牛皮纸封签完全覆盖）
     out_r7 = [
-        {"row_index": 1, "sku_code": "BOX-S", "item_name": "小号纸箱", "spec": "个", "bin": "P-01", "unit": "个", "qty": 30},
-        {"row_index": 2, "sku_code": "BOX-M", "item_name": "中号纸箱", "spec": "个", "bin": "P-02", "unit": "个", "qty": 25},
-        {"row_index": 3, "sku_code": "BOX-L", "item_name": "大号纸箱", "spec": "个", "bin": "P-05", "unit": "个", "qty": 20},
-        {"row_index": 4, "sku_code": "TAPE-48", "item_name": "封箱透明胶带", "spec": "卷", "bin": "P-08", "unit": "卷", "qty": 50},
+        {"row_index": 1, "sku_code": "BOX-S", "item_name": "小号纸箱 30×20cm", "spec": "个", "bin": "P-01", "unit": "个", "qty": 30},
+        {"row_index": 2, "sku_code": "BOX-M", "item_name": "中号纸箱 40×30cm", "spec": "个", "bin": "P-02", "unit": "个", "qty": 25},
+        {"row_index": 3, "sku_code": "BOX-L", "item_name": "五层加厚瓦楞箱 50×40cm", "spec": "个", "bin": "P-05", "unit": "个", "qty": 20},
+        {"row_index": 4, "sku_code": "BOX-XL", "item_name": "特大号瓦楞箱 60×40cm", "spec": "个", "bin": "P-06", "unit": "个", "qty": 15},
+        {"row_index": 5, "sku_code": "TAPE-48", "item_name": "封箱透明胶带 48mm", "spec": "卷", "bin": "P-08", "unit": "卷", "qty": 50},
+        {"row_index": 6, "sku_code": "BBL-50M", "item_name": "缓冲气泡膜 50m", "spec": "卷", "bin": "P-11", "unit": "卷", "qty": 12},
+        {"row_index": 7, "sku_code": "LBL-100", "item_name": "热敏面单纸 100×150", "spec": "卷", "bin": "P-14", "unit": "卷", "qty": 40},
     ]
     rec_r7 = [
-        {"row_index": 1, "sku_code": "BOX-S", "item_name": "小号纸箱", "spec": "个", "bin": "P-01", "unit": "个", "qty": 30},
-        {"row_index": 2, "sku_code": "BOX-M", "item_name": "中号纸箱", "spec": "个", "bin": "P-02", "unit": "个", "qty": 25},
-        {"row_index": 3, "sku_code": "BOX-L", "item_name": "大号纸箱", "spec": "个", "bin": "P-05", "unit": "个", "qty": None, "issue": "occluded"},
-        {"row_index": 4, "sku_code": "TAPE-48", "item_name": "封箱透明胶带", "spec": "卷", "bin": "P-08", "unit": "卷", "qty": 50},
+        {**r, "qty": None, "issue": "occluded"} if r["sku_code"] == "BOX-L" else r
+        for r in out_r7
     ]
     oi7, ol7 = _render_slip(doc_kind="outbound", title="华东智慧仓配 · 调拨出库单", subtitle_en="EAST-CHINA SMART FULFILLMENT · OUTBOUND TRANSFER SLIP", warehouse_from="华东智慧总仓", warehouse_to="城南包装分仓", order_no="TR-00261224-007", doc_date="2026-12-24", operator="林志远", rows=out_r7)
     ri7, rl7 = _render_slip(doc_kind="received", title="城南包装分仓 · 实收验收单", subtitle_en="EAST-CHINA SMART FULFILLMENT · GOODS RECEIPT VERIFICATION", warehouse_from="华东智慧总仓", warehouse_to="城南包装分仓", order_no="TR-00261224-007", doc_date="2026-12-24", operator="陈晓敏", rows=rec_r7, seal_rows={3})
@@ -976,15 +1147,21 @@ def _create_samples() -> list[_WarehouseSample]:
         "R_BOX_S": {"label": "BOX-S 整行", "target": "BOX-S", "tool": "crop_sku_rows", "outbound": [ol7["row_boxes"][1]], "received": [rl7["row_boxes"][1]]},
         "R_BOX_M": {"label": "BOX-M 整行", "target": "BOX-M", "tool": "crop_sku_rows", "outbound": [ol7["row_boxes"][2]], "received": [rl7["row_boxes"][2]]},
         "R_BOX_L": {"label": "BOX-L 整行（封签遮挡）", "target": "BOX-L", "tool": "crop_sku_rows", "outbound": [ol7["row_boxes"][3]], "received": [rl7["row_boxes"][3]]},
-        "R_TAPE": {"label": "TAPE-48 整行", "target": "TAPE-48", "tool": "crop_sku_rows", "outbound": [ol7["row_boxes"][4]], "received": [rl7["row_boxes"][4]]},
+        "R_BOX_XL": {"label": "BOX-XL 整行", "target": "BOX-XL", "tool": "crop_sku_rows", "outbound": [ol7["row_boxes"][4]], "received": [rl7["row_boxes"][4]]},
+        "R_TAPE": {"label": "TAPE-48 整行", "target": "TAPE-48", "tool": "crop_sku_rows", "outbound": [ol7["row_boxes"][5]], "received": [rl7["row_boxes"][5]]},
+        "R_BBL": {"label": "BBL-50M 整行", "target": "BBL-50M", "tool": "crop_sku_rows", "outbound": [ol7["row_boxes"][6]], "received": [rl7["row_boxes"][6]]},
+        "R_LBL": {"label": "LBL-100 整行", "target": "LBL-100", "tool": "crop_sku_rows", "outbound": [ol7["row_boxes"][7]], "received": [rl7["row_boxes"][7]]},
     }
     items7 = [
-        _make_item_detail(sku="BOX-S", item_name="小号纸箱", spec="个", out_rows=[30], rec_rows=[30], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BOX_S"]}, reason="双方均为 30 个，一致。", sample_query="BOX-S 一致吗?", planner_thought="整行复核一致。"),
-        _make_item_detail(sku="BOX-M", item_name="中号纸箱", spec="个", out_rows=[25], rec_rows=[25], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BOX_M"]}, reason="双方均为 25 个，一致。", sample_query="BOX-M 一致吗?", planner_thought="整行复核一致。"),
-        _make_item_detail(sku="BOX-L", item_name="大号纸箱", spec="个", out_rows=[20], rec_rows=[None], anomaly="缺值遮挡", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BOX_L"]}, reason="牛皮纸封签挡住了实收件数。模型严守零脑补原则未猜数，保留双侧局部图供人工核对。", sample_query="BOX-L 的实收数量能确认吗?", planner_thought="识别到牛皮纸封签覆盖实收格，调用 crop_sku_rows 留存双侧完整证据行供人工查验。"),
-        _make_item_detail(sku="TAPE-48", item_name="封箱透明胶带", spec="卷", out_rows=[50], rec_rows=[50], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_TAPE"]}, reason="双方均为 50 卷，一致。", sample_query="TAPE-48 一致吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="BOX-S", item_name="小号纸箱 30×20cm", spec="个", out_rows=[30], rec_rows=[30], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BOX_S"]}, reason="双方均为 30 个，一致。", sample_query="BOX-S 一致吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="BOX-M", item_name="中号纸箱 40×30cm", spec="个", out_rows=[25], rec_rows=[25], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BOX_M"]}, reason="双方均为 25 个，一致。", sample_query="BOX-M 一致吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="BOX-L", item_name="五层加厚瓦楞箱 50×40cm", spec="个", out_rows=[20], rec_rows=[None], anomaly="缺值遮挡", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BOX_L"]}, reason="牛皮纸封签挡住了实收件数。模型严守零脑补原则未猜数，保留双侧局部图供人工核对。", sample_query="BOX-L 的实收数量能确认吗?", planner_thought="识别到牛皮纸封签覆盖实收格，调用 crop_sku_rows 留存双侧完整证据行供人工查验。"),
+        _make_item_detail(sku="BOX-XL", item_name="特大号瓦楞箱 60×40cm", spec="个", out_rows=[15], rec_rows=[15], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BOX_XL"]}, reason="双方均为 15 个，一致。", sample_query="BOX-XL 一致吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="TAPE-48", item_name="封箱透明胶带 48mm", spec="卷", out_rows=[50], rec_rows=[50], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_TAPE"]}, reason="双方均为 50 卷，一致。", sample_query="TAPE-48 一致吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="BBL-50M", item_name="缓冲气泡膜 50m", spec="卷", out_rows=[12], rec_rows=[12], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_BBL"]}, reason="双方均为 12 卷，一致。", sample_query="BBL-50M 一致吗?", planner_thought="整行复核一致。"),
+        _make_item_detail(sku="LBL-100", item_name="热敏面单纸 100×150", spec="卷", out_rows=[40], rec_rows=[40], anomaly="数量差异", tool="crop_sku_rows", call={"tool": "crop_sku_rows", "ids": ["R_LBL"]}, reason="双方均为 40 卷，一致。", sample_query="LBL-100 一致吗?", planner_thought="整行复核一致。"),
     ]
-    samples.append(_WarehouseSample("07", "TR-00261224-007 · 城南包装分仓", "华东智慧总仓 → 城南包装分仓 · 2026-12-24 · 4 项明细待核验", "TR-00261224-007", "TR-00261224-007", False, oi7, ri7, ol7, rl7, _doc_from_rows("outbound", "TR-00261224-007", out_r7), _doc_from_rows("received", "TR-00261224-007", rec_r7), cands7, items7, "BOX-L", "BOX-L 的实收数量能确认吗?", {"extract": 1.21, "rules": 0.01, "plan_crop": 0.58, "audit": 0.94}))
+    samples.append(_WarehouseSample("07", "TR-00261224-007 · 城南包装分仓", "华东智慧总仓 → 城南包装分仓 · 2026-12-24 · 7 项明细待核验", "TR-00261224-007", "TR-00261224-007", False, oi7, ri7, ol7, rl7, _doc_from_rows("outbound", "TR-00261224-007", out_r7), _doc_from_rows("received", "TR-00261224-007", rec_r7), cands7, items7, "BOX-L", "BOX-L 的实收数量能确认吗?", {"extract": 1.21, "rules": 0.01, "plan_crop": 0.58, "audit": 0.94}))
 
     for sc in samples:
         totals(sc.outbound_doc)

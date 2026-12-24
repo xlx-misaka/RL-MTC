@@ -586,26 +586,6 @@
     }
     .ev-img-box img { max-width: 100%; max-height: 68px; object-fit: contain; display: block; }
 
-    /* Spotlight Ask Bar (State 1) */
-    .ask-bar {
-      display: none; align-items: center; gap: 8px; flex-shrink: 0;
-      height: 42px; padding: 4px 5px 4px 13px;
-      background: var(--glass);
-      backdrop-filter: blur(18px);
-      border: 1px solid var(--line-strong);
-      border-radius: 11px;
-      transition: border-color 0.16s, box-shadow 0.16s;
-    }
-    .mode-active .ask-bar { display: flex; }
-    .ask-bar:focus-within {
-      border-color: var(--c4b-line);
-      box-shadow: 0 0 0 3px var(--c4b-soft);
-    }
-    .ask-input {
-      flex: 1; min-width: 0; border: 0; outline: none;
-      background: transparent; font-size: 12.4px; color: var(--ink);
-    }
-    .ask-input::placeholder { color: var(--faint); }
     .ask-btn {
       border: 0;
       background: linear-gradient(135deg, #4f46e5, #0284c7);
@@ -764,15 +744,59 @@
     }
 
     .tl-list { position: relative; display: flex; flex-direction: column; gap: 10px; }
+    .tl-list::before {
+      content: ""; position: absolute; left: 22.5px; top: 18px; bottom: 18px; width: 1.5px;
+      background: linear-gradient(180deg, rgba(56, 189, 248, 0.35), rgba(129, 140, 248, 0.35) 55%, rgba(52, 211, 153, 0.35));
+      pointer-events: none; z-index: 0;
+    }
     .tl-card {
-      position: relative;
+      position: relative; z-index: 1;
       display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px;
       padding: 10px 11px;
       border-radius: 11px;
-      background: rgba(255, 255, 255, 0.03);
+      background: rgba(14, 18, 29, 0.92);
       border: 1px solid var(--line);
       cursor: pointer;
       transition: all 0.2s ease;
+    }
+    .tl-card.active-step .tl-node { box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16); }
+    .tl-thought {
+      margin-top: 2px; padding: 5px 8px;
+      border-left: 2px solid var(--c4b-line);
+      background: rgba(129, 140, 248, 0.055);
+      border-radius: 0 6px 6px 0;
+      font-size: 11px; color: #dbeafe; line-height: 1.48; font-style: italic;
+    }
+    .tl-card.r-8b .tl-thought { border-left-color: var(--c8b-line); background: rgba(56, 189, 248, 0.055); color: #e0f2fe; }
+    .tl-gates { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+    .tl-gate {
+      font-family: var(--mono); font-size: 9.4px; font-weight: 600;
+      padding: 1px 6px; border-radius: 999px;
+      display: inline-flex; align-items: center; gap: 3px;
+    }
+    .tl-gate.ok { color: var(--ok); background: var(--ok-soft); border: 1px solid var(--ok-line); }
+    .tl-gate.warn { color: var(--warn); background: var(--warn-soft); border: 1px solid var(--warn-line); }
+    .tl-handoff {
+      margin-top: 4px; padding-top: 4px;
+      border-top: 1px dashed rgba(255, 255, 255, 0.07);
+      font-family: var(--mono); font-size: 9.6px; color: var(--faint);
+    }
+    .tl-details { margin-top: 3px; }
+    .tl-details summary {
+      font-family: var(--mono); font-size: 9.6px; color: var(--muted);
+      cursor: pointer; user-select: none; list-style: none;
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 1px 0;
+    }
+    .tl-details summary::before { content: "▸"; font-size: 9px; transition: transform 0.15s ease; }
+    .tl-details[open] summary::before { transform: rotate(90deg); }
+    .tl-details summary:hover { color: var(--ink); }
+    .tl-pre {
+      margin: 5px 0 0; padding: 7px 8px; border-radius: 7px;
+      background: rgba(5, 7, 13, 0.85); border: 1px solid var(--line);
+      font-family: var(--mono); font-size: 9.6px; line-height: 1.45;
+      color: #cbd5e1; white-space: pre-wrap; word-break: break-word;
+      max-height: 148px; overflow-y: auto;
     }
     .tl-card:hover { background: rgba(255, 255, 255, 0.055); }
     .tl-card.hidden-step { display: none; }
@@ -1390,12 +1414,6 @@
           </div>
         </div>
       </div>
-
-      <!-- State 1 Spotlight Ask Bar -->
-      <div class="ask-bar">
-        <input class="ask-input" id="nlInput" type="text" placeholder="向双模型提问，例如：BOX-L 的实收数量能确认吗？">
-        <button class="ask-btn" id="askToolBtn" type="button">智能取证复核</button>
-      </div>
     </section>
 
     <!-- State 0 Floating Action Dock -->
@@ -1992,10 +2010,18 @@
           : (m.agent === "4b" ? mn.planner : (m.model || "rule-engine"));
         const cleanBadge = m.badge ? String(m.badge).replace(/🔒\s*/, "") : "";
         const badgeHtml = cleanBadge ? `<span class="tl-tag">${esc(cleanBadge)}</span>` : "";
+        const thoughtHtml = m.thought ? `<div class="tl-thought">${esc(m.thought)}</div>` : "";
         const toolHtml = m.tool ? `<div class="tl-tool">${esc(JSON.stringify(m.tool))}</div>` : "";
+        const gatesHtml = (m.checks && m.checks.length)
+          ? `<div class="tl-gates">${m.checks.map((ck) => `<span class="tl-gate ${ck.ok ? "ok" : "warn"}">${ck.ok ? "✓" : "⚠"} ${esc(ck.text)}</span>`).join("")}</div>`
+          : "";
         const kvHtml = (m.kv && m.kv.length)
           ? `<div class="tl-kv">${m.kv.map(([k, v]) => `<span>${esc(k)} <strong>${esc(v)}</strong></span>`).join(" · ")}</div>`
           : "";
+        const detailsHtml = m.detail_code
+          ? `<details class="tl-details"><summary>${esc(m.detail_label || "查看原始报文")}</summary><pre class="tl-pre">${esc(m.detail_code)}</pre></details>`
+          : "";
+        const handoffHtml = m.handoff ? `<div class="tl-handoff">↳ ${esc(m.handoff)}</div>` : "";
         return `
           <div class="tl-card ${roleCls} ${verdictCls}" data-stage="${m.stage}">
             <div class="tl-node ${nodeCls}">${nodeTxt}</div>
@@ -2007,11 +2033,18 @@
               <div class="tl-title-line">${esc(m.title)}</div>
               <div class="tl-text">${esc(m.body)}</div>
               ${badgeHtml}
+              ${thoughtHtml}
               ${toolHtml}
+              ${gatesHtml}
               ${kvHtml}
+              ${detailsHtml}
+              ${handoffHtml}
             </div>
           </div>`;
       }).join("");
+      $("streamScroll").querySelectorAll(".tl-details").forEach((el) => {
+        el.addEventListener("click", (e) => e.stopPropagation());
+      });
       $("streamScroll").querySelectorAll(".tl-card").forEach((el) => {
         el.addEventListener("click", () => {
           clearTimers();
@@ -2051,7 +2084,6 @@
       const ts = Date.now();
       $("outImg").src = `/api/warehouse/image/${encodeURIComponent(caseId)}/outbound?t=${ts}`;
       $("recImg").src = `/api/warehouse/image/${encodeURIComponent(caseId)}/received?t=${ts}`;
-      $("nlInput").value = wh.data.default_query || "";
       const isCustom = wh.data.source === "custom";
       $("heroSkipBtn").style.display = isCustom ? "none" : "inline-block";
 
@@ -2101,7 +2133,7 @@
         body: JSON.stringify({
           case_id: wh.caseId,
           target: it.target,
-          query: fromQuery ? $("nlInput").value.trim() : "",
+          query: "",
         }),
       });
       const scaleTag = detail.evidence.scale === 2 ? " · 2×" : "";
@@ -2227,7 +2259,7 @@
       $("outSvg").innerHTML = ""; $("recSvg").innerHTML = "";
       $("skuList").innerHTML = `<span style="padding:4px 10px; font-size:11.5px; color:var(--muted);">已归档 · ${esc(report.run_id)}</span>`;
 
-      const f0 = (report.findings || [])[0];
+      const findings = report.findings || [];
       const v = report.overall_verdict || "consistent";
       $("heroSku").textContent = report.run_id;
       $("heroName").textContent = `· ${report.title}`;
@@ -2237,21 +2269,71 @@
       $("selStatusPill").textContent = v;
       $("heroReason").textContent = report.action_ticket || "";
 
-      if (f0) {
-        if (f0.evidence_files?.outbound) $("evOutImg").src = `/api/warehouse/runs/${encodeURIComponent(runId)}/file/${f0.evidence_files.outbound}`;
-        if (f0.evidence_files?.received) $("evRecImg").src = `/api/warehouse/runs/${encodeURIComponent(runId)}/file/${f0.evidence_files.received}`;
-        $("evToolPill").textContent = f0.planner_call ? f0.planner_call.tool : "整图模式";
+      const renderLiveFinding = (idx) => {
+        const f = findings[idx];
+        $("skuList").querySelectorAll("button[data-fidx]").forEach((b) => b.classList.toggle("active", Number(b.dataset.fidx) === idx));
+        if (!f) {
+          $("evDrawer").classList.remove("revealed");
+          renderAgentStream([
+            { agent: "8b", role: "视觉解析专家", model: activeModelNames().reader, stage: 1, latency: `${report.timings?.stage1_extract_s ?? 0}s`, title: "双单结构化提取完成", body: `出库 ${(report.outbound_doc?.items || []).length} 行 / 实收 ${(report.received_doc?.items || []).length} 行。`, handoff: "结构化明细 → totals()", detail_label: "查看双单提取 JSON", detail_code: JSON.stringify({ outbound: report.outbound_doc, received: report.received_doc }, null, 2) },
+            { agent: "rule", role: "确定性终审引擎", model: "reconcile()", stage: 5, latency: `${report.timings?.total_seconds ?? 0}s`, title: "全单一致 · 自动放行", body: report.action_ticket, verdict: "consistent", checks: [{ ok: true, text: "零差异项" }, { ok: true, text: "自动放行" }], handoff: "已归档至核单台账" },
+          ]);
+          return;
+        }
+        if (f.evidence_files?.outbound) $("evOutImg").src = `/api/warehouse/runs/${encodeURIComponent(runId)}/file/${f.evidence_files.outbound}`;
+        if (f.evidence_files?.received) $("evRecImg").src = `/api/warehouse/runs/${encodeURIComponent(runId)}/file/${f.evidence_files.received}`;
+        $("evToolPill").textContent = f.planner_call ? `${f.planner_call.tool} · ${(f.planner_call.ids || []).join(", ")}` : (f.evidence_mode || "整图模式");
         $("evDrawer").classList.add("revealed");
+        const fv = f.verdict?.verdict || v;
         renderAgentStream([
-          { agent: "8b", role: "视觉解析专家", model: activeModelNames().reader, stage: 1, latency: `${report.timings?.stage1_extract_s ?? 0}s`, title: "提取双单明细", body: `出库 ${(report.outbound_doc?.items || []).length} 行 / 实收 ${(report.received_doc?.items || []).length} 行。` },
-          { agent: "4b", role: "视觉取证规划器", model: activeModelNames().planner, stage: 3, latency: `${report.timings?.stage3_plan_crop_s ?? 0}s`, title: f0.planner_call ? `调用 ${f0.planner_call.tool}` : "整图核验", body: f0.guard_error || f0.summary, tool: f0.planner_call },
-          { agent: "rule", role: "确定性终审引擎", model: "reconcile()", stage: 5, latency: `${report.timings?.stage4_5_audit_s ?? 0}s`, title: v, body: report.action_ticket, verdict: v },
+          {
+            agent: "8b", role: "视觉解析专家", model: activeModelNames().reader, stage: 1, latency: `${report.timings?.stage1_extract_s ?? 0}s`,
+            title: "提取双单结构化明细", body: `出库 ${(report.outbound_doc?.items || []).length} 行 / 实收 ${(report.received_doc?.items || []).length} 行（保留前导零与原始行序）。`,
+            handoff: "结构化明细 → totals()", detail_label: "查看双单提取 JSON", detail_code: JSON.stringify({ outbound: report.outbound_doc, received: report.received_doc }, null, 2),
+          },
+          {
+            agent: "rule", role: "规则对账引擎", model: "totals()", stage: 2, latency: `${report.timings?.stage2_rules_s ?? 0}s`,
+            title: `异常分流：${f.target} · ${f.anomaly || "待核"}`, body: f.summary || "按 (sku_code, spec) 分组求和并触发视觉取证。",
+            checks: [{ ok: false, text: `异常：${f.anomaly || "待核"}` }, { ok: Boolean(report.has_trusted_regions), text: report.has_trusted_regions ? "有可信坐标" : "整图兜底" }],
+            handoff: "异常工单 → 4B 规划", detail_label: "查看规则对账 diff_rows", detail_code: JSON.stringify(diffs, null, 2),
+          },
+          {
+            agent: "4b", role: "视觉取证规划器", model: activeModelNames().planner, stage: 3, latency: `${report.timings?.stage3_plan_crop_s ?? 0}s`,
+            title: f.planner_call ? `调用 ${f.planner_call.tool}` : "整图核验",
+            body: f.guard_error || (f.planner_call ? "已通过可信坐标护栏校验并裁剪双侧局部证据。" : "未调用局部裁剪工具，回退整图核验。"),
+            thought: f.planner_raw ? String(f.planner_raw).slice(0, 220) : "",
+            tool: f.planner_call || null,
+            checks: [{ ok: !f.guard_error, text: f.guard_error ? "护栏拦截" : "可信坐标通过" }],
+            handoff: "局部证据图 → 8B 盲审", detail_label: "查看规划器原始输出", detail_code: String(f.planner_raw || JSON.stringify(f.planner_call, null, 2)),
+          },
+          {
+            agent: "8b", role: "独立盲审专家", model: activeModelNames().reader, stage: 4, latency: `${report.timings?.stage4_5_audit_s ?? 0}s`,
+            title: "零锚定独立复核", body: f.blind_prompt ? "仅输入原图/局部证据图与隔离 Prompt，严禁接收初读预测值。" : "前置护栏已拦截，跳过盲审直接转人工。",
+            badge: f.blind_prompt ? "零锚定隔离盲审" : "",
+            handoff: "盲审 JSON → reconcile()", detail_label: "查看盲审 Prompt 与原始回复", detail_code: [f.blind_prompt, f.audit_raw].filter(Boolean).join("\n\n--- AUDIT RAW ---\n"),
+          },
+          {
+            agent: "rule", role: "确定性终审引擎", model: "reconcile()", stage: 5, latency: `${report.timings?.total_seconds ?? 0}s`,
+            title: `终审裁决：${fv}`, body: report.action_ticket || "", verdict: fv,
+            checks: [{ ok: fv === "consistent", text: fv === "consistent" ? "双模型一致放行" : (fv === "mismatch" ? "差异拦截" : "转人工兜底") }],
+            handoff: "已持久化至 outputs/warehouse_runs/", detail_label: "查看终审 JSON", detail_code: JSON.stringify({ preliminary: f.preliminary, audit: f.audit, verdict: f.verdict }, null, 2),
+          },
         ]);
+      };
+
+      if (findings.length) {
+        $("skuList").innerHTML = findings.map((f, i) => {
+          const fv = f.verdict?.verdict || "manual_review";
+          const dc = fv === "consistent" ? "ok" : (fv === "mismatch" ? "bad" : "warn");
+          return `<button class="sku-pill ${i === 0 ? "active" : ""}" data-fidx="${i}" type="button"><span class="dot ${dc}"></span>${esc(f.target)}</button>`;
+        }).join("");
+        $("skuList").querySelectorAll("button[data-fidx]").forEach((b) => {
+          b.addEventListener("click", () => renderLiveFinding(Number(b.dataset.fidx)));
+        });
+        renderLiveFinding(0);
       } else {
-        $("evDrawer").classList.remove("revealed");
-        renderAgentStream([
-          { agent: "rule", role: "确定性终审引擎", model: "reconcile()", stage: 5, latency: `${report.timings?.total_seconds ?? 0}s`, title: "全单一致 · 自动放行", body: report.action_ticket, verdict: "consistent" },
-        ]);
+        $("skuList").innerHTML = `<span style="padding:4px 10px; font-size:11.5px; color:var(--muted);">全单一致 · ${esc(report.run_id)}</span>`;
+        renderLiveFinding(-1);
       }
       setStage(5, false);
     }
@@ -2794,32 +2876,6 @@
         $("overlaySeg").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
         renderOverlays();
       }));
-
-      const doQuery = async () => {
-        const btn = $("askToolBtn");
-        const err = $("centerErr");
-        const q = $("nlInput").value.trim();
-        err.classList.remove("show");
-        btn.disabled = true;
-        btn.textContent = "复核中…";
-        try {
-          const detail = await fetchJson("/api/warehouse/reread", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ case_id: wh.caseId, query: q }),
-          });
-          await selectSku(detail.target, true, 1);
-          playOrchestration(false);
-        } catch (e) {
-          err.textContent = `复核请求失败：${e.message}`;
-          err.classList.add("show");
-        } finally {
-          btn.disabled = false;
-          btn.textContent = "智能取证复核";
-        }
-      };
-      $("askToolBtn").addEventListener("click", doQuery);
-      $("nlInput").addEventListener("keydown", (e) => { if (e.key === "Enter") doQuery(); });
 
       // Tamper sims
       $("tGuardBtn").addEventListener("click", () => runTamper("guard"));
