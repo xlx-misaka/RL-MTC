@@ -41,7 +41,7 @@
 make demo
 # 访问 http://localhost:7860
 
-# 2. 本地离线质量验收（Ruff + Pyright + 81 项单元测试）
+# 2. 本地离线质量验收（Ruff + Pyright + 85 项单元测试）
 make qa
 make check
 make dry-run

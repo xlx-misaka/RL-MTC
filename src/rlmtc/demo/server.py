@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from PIL import Image
 
-from rlmtc.demo.store import DemoStore
+from rlmtc.demo.store import DemoStore, default_collab_dir
 from rlmtc.demo.warehouse_sim import WarehouseDemoStore
 from rlmtc.warehouse.backends import BackendConfig, BackendMode, build_dual_clients
 from rlmtc.warehouse.library import DEFAULT_LIBRARY_DIR
@@ -514,7 +514,7 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 7860,
     data_dir: Path = Path("data/vtool"),
-    collab_dir: Path = Path("outputs/collab"),
+    collab_dir: Path | None = None,
     eval_dir: Path = Path("outputs/eval"),
     runs_dir: Path = DEFAULT_RUNS_DIR,
     library_dir: Path = DEFAULT_LIBRARY_DIR,
@@ -531,7 +531,7 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=7860, help="Bind port (default: 7860)")
     parser.add_argument("--data-dir", type=Path, default=Path("data/vtool"))
-    parser.add_argument("--collab-dir", type=Path, default=Path("outputs/collab"))
+    parser.add_argument("--collab-dir", type=Path, default=default_collab_dir())
     parser.add_argument("--eval-dir", type=Path, default=Path("outputs/eval"))
     parser.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_DIR)
     parser.add_argument("--library-dir", type=Path, default=DEFAULT_LIBRARY_DIR)

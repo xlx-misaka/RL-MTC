@@ -18,5 +18,5 @@
 | `data/warehouse/custom/` | Web 左侧「单据素材库」通过「+ 上传单据」保存的自定义调拨单素材 | 通过 Web UI 或 REST API 新增、编辑、删除 |
 | `data/vtool/` | 图表/表格训练与评测数据集（6,296 张图 + JSONL） | 见 [docs/data.md](../data.md) |
 | `outputs/warehouse_runs/` | 每次仓配双单核验归档报告与证据图 | 通过 Web「核单台账」查看、导出 CSV、单条删除或一键清空 |
-| `outputs/eval/`、`outputs/collab/`、`outputs/full/` | 正式评测与训练 LoRA 检查点 | 见 [docs/experiments.md](../experiments.md) |
+| `outputs/eval/`、`outputs/collab_v2/`、`outputs/full/` | 正式评测与训练 LoRA 检查点 | 见 [docs/experiments.md](../experiments.md) |
 | `dist/` | 可移植打包归档（数据 + 核心 LoRA 适配器 + SHA-256 校验） | 见 [docs/operations.md](../operations.md) |

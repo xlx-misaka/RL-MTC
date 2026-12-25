@@ -33,6 +33,12 @@ FLAGSHIP_IDS: dict[str, str] = {
     "table_test": "table_test-8",
 }
 
+
+def default_collab_dir() -> Path:
+    """Prefer outputs/collab_v2 when present, falling back to legacy outputs/collab."""
+    v2 = Path("outputs/collab_v2")
+    return v2 if v2.is_dir() else Path("outputs/collab")
+
 _SOURCE_LABELS: dict[str, str] = {
     "chartqa_h_bar": "横向柱图",
     "chartqa_v_bar": "纵向柱图",
@@ -125,12 +131,12 @@ class DemoStore:
     def __init__(
         self,
         data_dir: Path = Path("data/vtool"),
-        collab_dir: Path = Path("outputs/collab"),
+        collab_dir: Path | None = None,
         eval_dir: Path = Path("outputs/eval"),
         splits: tuple[str, ...] = DEFAULT_SPLITS,
     ) -> None:
         self.data_dir = Path(data_dir)
-        self.collab_dir = Path(collab_dir)
+        self.collab_dir = Path(collab_dir) if collab_dir is not None else default_collab_dir()
         self.eval_dir = Path(eval_dir)
         self._splits: dict[str, _SplitBundle] = {}
         for split in splits:

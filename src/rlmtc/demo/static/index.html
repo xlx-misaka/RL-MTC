@@ -917,6 +917,7 @@
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 0 24px rgba(52, 211, 153, 0.12);
     }
     .b-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .b-kpi-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .b-kpi {
       background: var(--glass);
       backdrop-filter: blur(18px);
@@ -1476,7 +1477,7 @@
       <div class="bench-head">
         <div>
           <h2>双智能体视觉取证消融评测</h2>
-          <p>Qwen3-VL-8B-Instruct 独立解析 · Qwen3-VL-4B (GRPO-50 / Base) 视觉规划 · RTX 5090 BF16 全量测试</p>
+          <p>Qwen3-VL-8B-Instruct 独立解析 · Qwen3-VL-4B (GRPO-50) 视觉规划 · RTX 5090 BF16 全量测试</p>
         </div>
         <div class="seg">
           <button class="active" id="bChartBtn" type="button">图表测试集 · 826</button>
@@ -2665,6 +2666,20 @@
           sub: ciLine(bt2b, "较仅文字", `工具率 ${fmtPct(bs.tool_rate)}`),
         });
       }
+      const hasBase = Boolean(bs);
+      $("bKpiGrid").classList.toggle("cols-3", cards.length === 3);
+      const rlBeatsBtn = document.querySelector('#bFilters button[data-f="rl_beats_base"]');
+      if (rlBeatsBtn) rlBeatsBtn.style.display = hasBase ? "" : "none";
+      const basePlannerBtn = document.querySelector('#bPlannerSeg button[data-p="base"]');
+      if (basePlannerBtn) basePlannerBtn.style.display = hasBase ? "" : "none";
+      if (!hasBase && bFilter === "rl_beats_base") {
+        bFilter = "visual_rescue_rl";
+        $("bFilters").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x.dataset.f === bFilter));
+      }
+      if (!hasBase && bPlanner === "base") {
+        bPlanner = "rl";
+        $("bPlannerSeg").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x.dataset.p === bPlanner));
+      }
       $("bKpiGrid").innerHTML = cards.map((c) => `
         <div class="b-kpi ${c.cls}">
           <div class="b-kpi-top"><span class="b-kpi-label">${esc(c.label)}</span>${c.badge}</div>
@@ -2782,6 +2797,13 @@
       } else {
         $("bGrpo354Pill").style.display = "none";
       }
+      const hasBase = Boolean(d.readers?.base);
+      const basePlannerBtn = document.querySelector('#bPlannerSeg button[data-p="base"]');
+      if (basePlannerBtn) basePlannerBtn.style.display = hasBase ? "" : "none";
+      if (!hasBase && bPlanner === "base") {
+        bPlanner = "rl";
+        $("bPlannerSeg").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x.dataset.p === bPlanner));
+      }
       $("bOrigImg").src = `/api/image/${bSplit}/${encodeURIComponent(d.id)}/${bOrigMode}`;
       $("bEditImg").src = `/api/image/${bSplit}/${encodeURIComponent(d.id)}/edit?planner=${bPlanner}`;
 
@@ -2804,7 +2826,7 @@
         [`2. 仅文字定位（${pName}）`, txtArm],
         [`3. 视觉编辑协同（${pName}）`, visArm],
       ];
-      $("bCards").innerHTML = arms.map(([title, e]) => `
+      $("bCards").innerHTML = arms.filter(([, e]) => Boolean(e)).map(([title, e]) => `
         <div class="r3-card ${e.correct ? "ok" : "bad"}">
           <div class="r3-head">
             <span class="r3-title">${esc(title)}</span>

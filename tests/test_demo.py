@@ -109,6 +109,22 @@ class DemoTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.render_edit_png("chart_test", "chart_test-1", "highlight", ["BAD_ID"])
 
+    def test_store_v2_without_base_arm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir, collab_dir, eval_dir = _make_fixture(Path(tmp))
+            (collab_dir / "chart_test" / "base.jsonl").unlink()
+            (collab_dir / "chart_test" / "base_text.jsonl").unlink()
+            store = DemoStore(data_dir, collab_dir, eval_dir, splits=("chart_test",))
+            ov = store.overview()
+            filter_keys = [f["key"] for f in ov["splits"]["chart_test"]["filters"]]
+            self.assertNotIn("rl_beats_base", filter_keys)
+            detail = store.get_case("chart_test", "chart_test-1")
+            self.assertIsNone(detail["readers"]["base"])
+            self.assertIsNone(detail["readers"]["base_text"])
+            self.assertIsNotNone(detail["readers"]["direct"])
+            self.assertIsNotNone(detail["readers"]["rl_text"])
+            self.assertTrue(detail["readers"]["rl"]["correct"])
+
     def test_http_server_endpoints(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data_dir, collab_dir, eval_dir = _make_fixture(Path(tmp))

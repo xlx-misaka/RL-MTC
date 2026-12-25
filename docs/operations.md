@@ -78,7 +78,7 @@ run=/vol/outputs/pilot/<运行目录>/grpo
 "${cli[@]}" run --detach -m rlmtc.cloud.modal_app \
   --task validate --gpu L40S --model 4b --run-dir "$run" --split table_val --limit 0
 
-# 单模型与 8B 协同评测（默认 --limit 0 全量，--batch-size 4；中断加 --resume）
+# 单模型与 8B 协同评测（默认 --limit 0 全量，eval --batch-size 4 / collab --batch-size 12；中断加 --resume）
 "${cli[@]}" run -m rlmtc.cloud.modal_app --task download --models 8b --workers 8
 "${cli[@]}" run --detach -m rlmtc.cloud.modal_app \
   --task eval --gpu L40S --model 4b --adapter "$run/checkpoint-50" --split chart_test
