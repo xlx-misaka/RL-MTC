@@ -79,6 +79,7 @@ SOURCE_DIRS = frozenset(
 )
 KIT_DOCS = frozenset(
     {
+        "LICENSE",
         "README.md",
         ".python-version",
         "docs/architecture.md",

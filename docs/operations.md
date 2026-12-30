@@ -27,7 +27,7 @@
 # 准备数据与权重
 PYTHONPATH=src uv run --locked python -m rlmtc.data.fetch
 PYTHONPATH=src uv run --locked python -m rlmtc.data.build
-PYTHONPATH=src uv run --locked --extra gpu python -m rlmtc.models.download --model 4b
+PYTHONPATH=src uv run --locked --extra hub python -m rlmtc.models.download --model 4b
 
 # 预检与试跑
 make test
@@ -136,10 +136,9 @@ make demo
 ## 7. CoT-SFT 示范合成与归档复现
 
 ```bash
-# 生成拒绝采样 CoT-SFT（需 GPU + vLLM）
+# 生成拒绝采样 CoT-SFT（需 GPU + vLLM；自动备份 sft_short.jsonl 并写入 sft_cot_report.json）
 PYTHONPATH=src uv run --locked --extra gpu python -m rlmtc.data.cot \
-  --in data/vtool/sft_short.jsonl --out data/vtool/sft.jsonl \
-  --report data/vtool/sft_cot_report.json
+  --data data/vtool --model models/Qwen3-VL-4B-Instruct
 
 # 完整零重训还原（GitHub + dist/ 两份归档包）
 sha256sum -c rlmtc-data-and-experiments-v2.1.tar.gz.sha256 rlmtc-core-loras-v2.1.tar.gz.sha256

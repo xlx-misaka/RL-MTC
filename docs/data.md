@@ -23,8 +23,8 @@
 ## 2. 原始来源、人工复核与防泄漏划分
 
 - **上游数据源**：
-  - [VTOOL/Refocus_Chart](https://huggingface.co/datasets/VTOOL/Refocus_Chart)：图表训练/测试 Parquet 与教师轨迹。
-  - [ReFocus/ReFocus_Data](https://huggingface.co/datasets/ReFocus/ReFocus_Data)：图表验证集、表格图像与坐标标注。
+  - [VTOOL/Refocus_Chart](https://huggingface.co/datasets/VTOOL/Refocus_Chart)（源自 `VTool-R1`，[arXiv:2505.19255](https://arxiv.org/abs/2505.19255)）：图表训练/测试 Parquet 与教师轨迹。
+  - [ReFocus/ReFocus_Data](https://huggingface.co/datasets/ReFocus/ReFocus_Data)（源自 `ReFocus`，[arXiv:2501.05452](https://arxiv.org/abs/2501.05452)）：图表验证集、表格图像与坐标标注。
 - **去重与划分**：表格按 `VTabFact`、`VWTQ`、`VWTQ_syn` 去重，1,013 个唯一键以种子 `42` 置乱两次后按 70/30 划分训练/测试。
 - **严格防泄漏**：训练池按文件摘要排除所有验证/测试原图，并做 RGB 像素级无泄漏校验；应用 [configs/review.json](../configs/review.json) 人工复核规则（修正 10 题、排除 43 题），固定留出 37 道表格验证题。
 - **示范优先级**：优先保留 [configs/visual_review.jsonl](../configs/visual_review.jsonl) 人工标注，再补充通过校验的教师轨迹与对齐规则候选；只提取字面量工具调用，不将教师推理代码写入用户提示。
@@ -68,10 +68,9 @@
 PYTHONPATH=src uv run --locked python -m rlmtc.data.fetch
 PYTHONPATH=src uv run --locked python -m rlmtc.data.build
 
-# 2. （可选，需 GPU + vLLM）重新生成 CoT-SFT 示范
+# 2. （可选，需 GPU + vLLM）重新生成 CoT-SFT 示范（自动备份 sft_short.jsonl 并输出 sft_cot_report.json）
 PYTHONPATH=src uv run --locked --extra gpu python -m rlmtc.data.cot \
-  --in data/vtool/sft_short.jsonl --out data/vtool/sft.jsonl \
-  --report data/vtool/sft_cot_report.json
+  --data data/vtool --model models/Qwen3-VL-4B-Instruct
 
 # 3. 全量防泄漏、图像摘要与工具协议校验
 PYTHONPATH=src uv run --locked --extra cpu python scripts/check_dataset.py --full --swift

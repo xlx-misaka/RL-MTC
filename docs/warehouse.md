@@ -1,6 +1,6 @@
 # 仓配双单核验系统
 
-本模块实现完整的 **「仓配核单」5 阶段双模型协作系统**（`Qwen3-VL-8B-Instruct` 初读 → 确定性规则比对 → `Qwen3-VL-4B · GRPO-50` 视觉工具取证 → `Qwen3-VL-8B-Instruct` 独立盲审 → `reconcile()` 终审工单 + 持久化审计台账），界面遵循中期汇报 [warehouse_system_deck.pptx](assets/warehouse_system_deck.pptx) 第 8–10 页的极简业务风格，并升级接入 **Qwen3-VL-8B-Instruct + Qwen3-VL-4B · GRPO-50** 双模型协作架构。
+本模块实现完整的 **「仓配核单」5 阶段双模型协作系统**（`Qwen3-VL-8B-Instruct` 初读 → 确定性规则比对 → `Qwen3-VL-4B · GRPO-50` 视觉工具取证 → `Qwen3-VL-8B-Instruct` 独立盲审 → `reconcile()` 终审工单 + 持久化审计台账），界面遵循中期汇报 [中期汇报.pptx](assets/中期汇报.pptx) 第 8–10 页的极简业务风格，并升级接入 **Qwen3-VL-8B-Instruct + Qwen3-VL-4B · GRPO-50** 双模型协作架构。
 
 > 声明：公开图表/表格协同评测不代表真实仓单准确率；真实生产核单须结合可信外部区域标注、零锚定盲审与人工兜底。
 

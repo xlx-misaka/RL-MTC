@@ -33,3 +33,9 @@ SFT 末步权重合并至 `sft/merged/` 并写入 `.merged.json` 清单。GRPO �
 ## 推理加速（PyTorch 2.9.x）
 
 `pyproject.toml` 锁定 `torch==2.9.1`。Qwen3-VL 视觉分支的 `patch_embed.proj`（`nn.Conv3d`）在批量传入数千个 patch 时会触发 cuDNN 严重性能回退。训练时 `ms-swift` 自动进行 patch；独立评测在 [inference.py](../src/rlmtc/eval/inference.py) 的 `patch_vision_conv3d` 中对单 patch 形状走等价的 `F.linear` 路径，启动日志打印 `conv3d_patched=1`。
+
+## 参考方法
+
+- 视觉编辑链式推理（`box` / `highlight` / `keep`）：`ReFocus`（[arXiv:2501.05452](https://arxiv.org/abs/2501.05452)）与 `VTool-R1`（[arXiv:2505.19255](https://arxiv.org/abs/2505.19255)）。
+- 组相对策略优化（GRPO）：`DeepSeekMath`（[arXiv:2402.03300](https://arxiv.org/abs/2402.03300)）。
+- 单卡训练框架：`ms-swift`（[arXiv:2408.05517](https://arxiv.org/abs/2408.05517)）。

@@ -2,7 +2,7 @@
 
 本文档汇总 RL-MTC 在 `Qwen3-VL-4B-Instruct` 上的全部已完成实验、CoT-SFT 示范数据合成统计、训练过程分析、验证集演进、P1 正式测试集（1,130 题）与 P2 冻结 `Qwen3-VL-8B-Instruct` 协同消融报告（协议 v1 → v2.0 → v2.1）。
 
-- **关联文档**：[数据工程报告](data.md) · [架构与协议 v2.1](architecture.md) · [运维手册](operations.md) · [仓配双单核验系统](warehouse.md) · [23 页答辩定稿 PPT](assets/仓配智核_RL-MTC_西电杭研院_最终定稿.pptx) · [12 页精简汇报 PPT](assets/rlmtc_final_report.pptx)
+- **关联文档**：[数据工程报告](data.md) · [架构与协议 v2.1](architecture.md) · [运维手册](operations.md) · [仓配双单核验系统](warehouse.md) · [23 页最终汇报 PPT](assets/仓配智核_RL-MTC_最终汇报.pptx)
 - **离线完整归档（`dist/`，已 `.gitignore`）**：`rlmtc-data-and-experiments-v2.1.tar.gz`（328 MB）+ `rlmtc-core-loras-v2.1.tar.gz`（1.3 GB），配合 GitHub 仓库即可零重训还原全部评测与报告。
 
 > 通用训练/评测口径：`NVIDIA L40S`（44.4 GiB BF16）、`--memory 40`（`image_tokens=768`）、`max_length=4096`、`lora_rank=32` / `lora_alpha=64`（仅训练语言层，冻结视觉编码器与连接层）；验证集与测试集统一使用 `--batch-size 4`、`--max-new-tokens 512`。
@@ -291,4 +291,4 @@ P1 单模型全量测试集的平均单题耗时与「用工具 vs 直答」分�
 - **双模型证据协同核验（首选）：`GRPO-50` + 冻结 8B**（全量 `n=1,130` 综合 **`74.87%`**、Macro **`73.97%`** 第一；`chart_test` **`75.91%`**、`table_test` **`72.04%` / `70.39%`**；保留高工具率输出可审计局部证据图）。
 - **单模型独立轻量部署：`GRPO-354`**（`chart_test` **`76.88%`**、领先 8B 直答 **`+1.82 pp`**、平均 `1.28 s/题`；`table_test` **`65.13%`**；全测试集零无效调用）。
 - **后续迭代方向**：过滤 `all_ok` 简单题、提高表格与密集难例占比、结合按需触发门控与联合奖励，并对比 `--from-base` 直训路线。
-- **最终汇报材料**：[仓配智核_RL-MTC_西电杭研院_最终定稿.pptx](assets/仓配智核_RL-MTC_西电杭研院_最终定稿.pptx)（23 页西电杭研院答辩定稿，含全部训练曲线、全量测试集与双模型协同图表及内嵌系统演示视频）。
+- **最终汇报材料**：[仓配智核_RL-MTC_最终汇报.pptx](assets/仓配智核_RL-MTC_最终汇报.pptx)（23 页最终汇报幻灯片，含全部训练曲线、全量测试集与双模型协同图表及内嵌系统演示视频）。
